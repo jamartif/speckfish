@@ -311,7 +311,7 @@ def do_doctor(cfg: Config) -> dict:
         "state_ignored": is_git_ignored(cfg.root, STATE_DIR),
         "skills": {name: cls(cfg).has_skill(cfg.root, "speckit-specify")
                    for name, cls in REGISTRY.items() if cls.skill_dirs},
-        "build_tools_missing": toolchain.missing(cfg.root, cfg.require_tools),
+        "build_tools_missing": toolchain.missing(cfg.root, cfg.require_tools, None, cfg.skip_tools),
         "feature": norm(latest) if (latest := latest_feature(cfg.root)) else None,
     }
     return info

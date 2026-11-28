@@ -603,7 +603,7 @@ class Shell:
             return
         self.say(f"{name} has no Spec Kit skills in this project (it was set up for another agent), so its "
                  f"steps would fail.")
-        if self.confirm(f"Install them now (speckfish init --integration {name})?"):
+        if self.confirm(f"Install them now (speckfish init --integration {name})?", default=False):
             self.run_cli(["init", "--integration", name])
 
     def use_model(self, value: str, save: bool) -> bool:

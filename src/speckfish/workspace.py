@@ -150,9 +150,21 @@ _MANUAL = re.compile(r"\[manual\]|\(manual\)", re.I)
 _BLOCKED = re.compile(r"^[\s*_>#`-]*blocked[\s*_`]*[:：][\s*_`]*(.+?)\s*$", re.I | re.M)
 
 
+def blocked_ids(reasons: list[str]) -> set[str]:
+    """The task ids named at the start of `BLOCKED: T002 - reason` lines."""
+    ids = set()
+    for reason in reasons:
+        m = re.match(r"\W*([A-Za-z]{1,6}-?\d+)\b", reason)
+        if m:
+            ids.add(m.group(1))
+    return ids
+
+
 def parse_blocked(text: str) -> list[str]:
     """The reasons an agent gave for not finishing, one per `BLOCKED:` line of its final message."""
-    return [m.group(1).strip(" *_`")[:300] for m in _BLOCKED.finditer(text or "") if m.group(1).strip(" *_`")]
+    reasons = [m.group(1).strip(" *_`")[:300] for m in _BLOCKED.finditer(text or "") if m.group(1).strip(" *_`")]
+    # an agent that echoes the instruction back ("BLOCKED: <task id> - <the reason>") has reported nothing
+    return [r for r in reasons if "<task id>" not in r and "<the reason>" not in r]
 
 
 def open_manual(tasks: list[dict]) -> list[str]:
@@ -186,10 +198,11 @@ def parse_tasks(path: Path) -> list[dict]:
     return tasks
 
 
-def next_chunk(tasks: list[dict], size: int) -> list[dict]:
+def next_chunk(tasks: list[dict], size: int, skip: set[str] | frozenset[str] = frozenset()) -> list[dict]:
     """The next `size` pending tasks the agent can do, in file order (size <= 0: all of them).
 
-    `[MANUAL]` tasks are left out: they are for a person.
+    `[MANUAL]` tasks are left out: they are for a person. So are the ids in `skip` (tasks the agent has
+    already reported as blocked in this run: sending them again only repeats the same wall).
     """
-    pending = [t for t in tasks if not t["done"] and not t.get("manual")]
+    pending = [t for t in tasks if not t["done"] and not t.get("manual") and t["id"] not in skip]
     return pending if size <= 0 else pending[:size]

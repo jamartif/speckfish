@@ -161,7 +161,7 @@ def _fake_chunks(monkeypatch, per_call: int, cost: float = 1.0):
     """Each chunk ticks `per_call` pending tasks."""
     calls = []
 
-    def chunk(cfg, feature, rid, h, chunk=15, stream=True, dry_run=False):
+    def chunk(cfg, feature, rid, h, chunk=15, stream=True, dry_run=False, skip=frozenset()):
         pending = W.next_chunk(W.parse_tasks(feature / "tasks.md"), chunk)
         _tick(feature, [t["id"] for t in pending[:per_call]])
         calls.append(len(pending))

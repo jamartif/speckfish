@@ -114,6 +114,7 @@ class Config:
     unsafe_in_repo: bool = field(default=False, repr=False)         # runtime only: the repo's config asked for it
     keep_runs: int = 50           # old run folders deleted after each command (0 = never)
     fullscreen: bool = True       # the console takes the whole terminal (alternate screen)
+    skip_tools: str = ""          # comma list of detected tools to leave out of the check (a false positive)
     require_tools: str = ""       # comma list of commands `implement` needs on PATH, besides the detected ones
     env_allowlist: str = ""       # comma list (NAME or PREFIX_*): the only variables the agent inherits
     egm_root_from_env: bool = field(default=False, repr=False)      # runtime only, never saved
@@ -145,7 +146,7 @@ class Config:
             if int(data.get("schema") or 1) < cls.SCHEMA:
                 data.pop("timeouts", None)
             for k in ("harness", "egm_root", "specify", "model", "profile", "language", "fallback",
-                  "permissions", "env_allowlist", "fullscreen", "require_tools"):
+                  "permissions", "env_allowlist", "fullscreen", "require_tools", "skip_tools"):
                 if k in data:
                     setattr(cfg, k, data[k])
             cfg.unsafe_in_repo = data.get("unsafe") is True          # read, never obeyed

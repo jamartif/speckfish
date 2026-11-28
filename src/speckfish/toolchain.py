@@ -18,7 +18,8 @@ MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("pom.xml", ("java", "mvn")),
     ("package.json", ("node", "npm")),
     ("Cargo.toml", ("cargo",)), ("go.mod", ("go",)),
-    ("*.csproj", ("dotnet",)), ("*.sln", ("dotnet",)),
+    ("*.csproj", ("dotnet",)), ("*.sln", ("dotnet",)), ("*.slnx", ("dotnet",)), ("global.json", ("dotnet",)),
+    ("Directory.Build.props", ("dotnet",)), ("src/*/*.csproj", ("dotnet",)),
     ("pubspec.yaml", ("flutter",)), ("Gemfile", ("ruby",)),
 )
 
@@ -55,8 +56,13 @@ def from_plan(plan: Path) -> dict[str, str]:
     return out
 
 
+def _real(path: str | None) -> bool:
+    """On Windows `python` can be the Microsoft Store's stub in WindowsApps, which opens the Store instead."""
+    return bool(path) and "windowsapps" not in str(path).lower()
+
+
 def _have(tool: str) -> bool:
-    if any(shutil.which(name) for name in ALIASES.get(tool, (tool,))):
+    if any(_real(shutil.which(name)) for name in ALIASES.get(tool, (tool,))):
         return True
     if tool == "java":                                   # gradlew and Maven honour JAVA_HOME
         home = os.environ.get("JAVA_HOME")
@@ -82,8 +88,10 @@ def needed(root: Path, extra: str = "", plan: Path | None = None) -> dict[str, s
     return out
 
 
-def missing(root: Path, extra: str = "", plan: Path | None = None) -> list[str]:
+def missing(root: Path, extra: str = "", plan: Path | None = None, skip: str = "") -> list[str]:
     """One line per tool that is needed and not on PATH ('' list = all there, or the check is off)."""
     if os.environ.get("SPECKFISH_SKIP_TOOL_CHECK") == "1":
         return []
-    return [f"{tool} ({why})" for tool, why in needed(root, extra, plan).items() if not _have(tool)]
+    ignored = {t.strip() for t in skip.split(",") if t.strip()}
+    return [f"{tool} ({why})" for tool, why in needed(root, extra, plan).items()
+            if tool not in ignored and not _have(tool)]

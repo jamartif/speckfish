@@ -17,6 +17,17 @@ From a review of 0.3.0 and 0.3.1, each point checked against the code before it 
 - **The alternate-screen exit hook is registered once**, not on every entry.
 - **A clock set back during a step no longer extends its timeout**, and a step cancelled with Ctrl+C reports its suspended time.
 
+A second review (0.4.0 to 0.4.2), also checked point by point:
+
+- **The exit watchdog cannot outlive `execute`.** `done.set()` is in a `finally`, and an unexpected error stops the agent's tree instead of leaving it running with the sandbox off.
+- **The default watchdog waits for the grace you set** (`SPECKFISH_RESULT_GRACE` + 60 s at least); a value set in `SPECKFISH_EXIT_WATCHDOG` is still taken as given. A step the watchdog had to close is closed like an idle one (the agent had finished), not reported as a failure. The Windows job is ended under a lock, so two threads never use a closed handle.
+- **A task the agent reported as `BLOCKED` is not sent again in the same run** (the loop stops when only blocked ones are left); a `BLOCKED: <task id> - <the reason>` that merely echoes the instruction is not a report.
+- **Build tools:** `.slnx`, `global.json`, `Directory.Build.props` and `src/*/*.csproj` mark a .NET project; the Microsoft Store `python` stub is not Python; `config skip_tools="node"` leaves out a tool the check got wrong for one project. (`config require_tools=` and `skip_tools=` were documented but rejected as unknown keys: fixed.)
+- **The agent is told never to delete, skip or weaken a test to make the build pass**, and to list every file it changed outside its tasks.
+- `/harness` asks `[y/N]` before running `init --integration` (it writes files), and the editor commands tell the agent to pass what you type as one quoted argument.
+
+Looked at and left alone: `require_skill` takes the directory the agent runs in, which is where the agent itself looks for its skills.
+
 Not changed, on purpose: the stale-lock takeover race remains (two processes seeing the same old lock; the second can delete the first's new one) and so does the use of the wall clock to detect a suspension, which cannot tell a long NTP step forward from a sleep on Linux.
 
 ## v0.4.2 — 2026-11-28

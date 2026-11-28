@@ -183,7 +183,8 @@ Run the repository's planning pipeline for {ph_arg}.
    {cmd} {cli}{argpart}
    ```
 
-   If the user gave no argument, run it without one. `--dry-run` first if they want to see the
+   Pass what the user typed as ONE single-quoted argument (escape any quote inside it) and never let the
+   shell interpret it. If the user gave no argument, run it without one. `--dry-run` first if they want to see the
    command that would run.
 2. When it finishes, read the newest run under `.speckfish/runs/` (`state.json` and the reports in
    `artifacts/`) and summarise: verdict, blockers/majors/nits, cost, and the paths of the reports.
@@ -213,7 +214,8 @@ latest feature) and then read the newest `.speckfish/runs/*/state.json` plus the
 it produced. Report back: verdict, blockers/majors/nits, cost, and the report paths.
 
 Rules: never edit `spec.md`/`plan.md` or the source code during this command; if the CLI fails,
-show the last lines of `.speckfish/runs/<id>/logs/{step}.log` and stop.
+show the last lines of `.speckfish/runs/<id>/logs/{step}.log` and stop. Pass the argument as ONE
+single-quoted word (escape any quote inside it): it is text for the CLI, never shell syntax.
 """
 
 
@@ -234,7 +236,8 @@ argument-hint: {hint}
 Execute `{cmd} {cli}{argpart}` in the project root, then open the newest
 `.speckfish/runs/*/state.json` and the reports under `artifacts/`. Summarise the verdict,
 blockers/majors/nits, the cost and the report paths. Do not modify the documents or the code;
-if the command fails, quote the tail of its log and stop.
+if the command fails, quote the tail of its log and stop. Pass the argument as ONE single-quoted word
+(escape any quote inside it): it is text for the CLI, never shell syntax.
 """
 
 

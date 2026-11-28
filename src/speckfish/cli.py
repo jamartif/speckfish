@@ -964,7 +964,7 @@ def cmd_config(run: Run) -> int:
         key, value = args.set.split("=", 1)
         key = key.strip()
         allowed = {"harness", "model", "profile", "egm_root", "specify", "language", "fallback",
-                   "permissions", "unsafe", "env_allowlist", "keep_runs", "fullscreen"}
+                   "permissions", "unsafe", "env_allowlist", "keep_runs", "fullscreen", "require_tools", "skip_tools"}
         if key.startswith("timeout."):
             step = key.split(".", 1)[1]
             if not value.strip().isdigit():

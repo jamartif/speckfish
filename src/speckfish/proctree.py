@@ -21,6 +21,7 @@ import ctypes
 import os
 import signal
 import subprocess
+import threading
 from typing import Any
 
 ENABLE_PROCESSED_INPUT = 0x0001
@@ -41,6 +42,7 @@ class Job:
     def __init__(self, kernel32: Any = None):
         self.k = kernel32 if kernel32 is not None else _kernel32()
         self.handle = None
+        self._lock = threading.Lock()       # the watchdog thread and the main one both end the job
 
     def create(self) -> bool:
         from ctypes import wintypes
@@ -94,13 +96,15 @@ class Job:
         return bool(self.k.AssignProcessToJobObject(self.handle, int(proc._handle)))   # type: ignore[attr-defined,unused-ignore]
 
     def terminate(self) -> bool:
-        return bool(self.handle) and bool(self.k.TerminateJobObject(self.handle, 1))
+        with self._lock:                     # never on a handle that another thread has just closed
+            return bool(self.handle) and bool(self.k.TerminateJobObject(self.handle, 1))
 
     def close(self) -> None:
-        if self.handle:
-            with contextlib.suppress(Exception):
-                self.k.CloseHandle(self.handle)
-            self.handle = None
+        with self._lock:
+            if self.handle:
+                with contextlib.suppress(Exception):
+                    self.k.CloseHandle(self.handle)
+                self.handle = None
 
 
 def start(proc: subprocess.Popen, kernel32: Any = None) -> Job | None:

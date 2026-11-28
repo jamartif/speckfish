@@ -370,6 +370,5 @@ def test_exit_watchdog_can_be_turned_off(tmp_path, monkeypatch):
     from speckfish import runner as R
     monkeypatch.setenv("SPECKFISH_EXIT_WATCHDOG", "0")
     import threading
-    before = {t.name for t in threading.enumerate()}
     R._start_exit_watchdog(None, None, {"final": True, "t": 0}, threading.Event(), tmp_path / "x.log")
-    assert {t.name for t in threading.enumerate()} == before
+    assert not any(t.name == "speckfish-exit-watchdog" for t in threading.enumerate())
