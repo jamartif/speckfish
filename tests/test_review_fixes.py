@@ -359,7 +359,7 @@ def test_exit_watchdog_stops_an_agent_the_loop_did_not_close(tmp_path, monkeypat
     (run_dir / "logs").mkdir(parents=True)
     inv = _fake_harness(script).build()
     inv.env = {}
-    code, *_ = R.execute(_fake_harness(script), inv, "implement", tmp_path, run_dir, 600,
+    R.execute(_fake_harness(script), inv, "implement", tmp_path, run_dir, 600,
                          stream=False, progress=False)
     assert time.time() - t0 < 60
     report = (run_dir / "logs" / "implement.hang.txt").read_text(encoding="utf-8")
