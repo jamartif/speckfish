@@ -12,6 +12,7 @@ import time
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from . import proctree
 from .config import Config, agent_env, env_number, is_windows, norm
@@ -200,6 +201,8 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
     t_err = threading.Thread(target=pump, args=(proc.stderr, err_chunks, False), daemon=True)
     t_out.start()
     t_err.start()
+    done = threading.Event()          # set when this function is about to return: stops the watchdog
+    _start_exit_watchdog(proc, job, activity, done, log_path)
     timed_out = False
     idle_closed = False
     # an agent can finish its work and never exit (EGM's final pass does this): a long silence with
@@ -250,6 +253,7 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
     except KeyboardInterrupt:
         # Ctrl+C reaches speckfish, not the agent's own process group: stop the whole tree or it
         # keeps running (and writing, with the sandbox off) after the command is gone
+        done.set()
         meter.stop()
         sys.stderr.write("\nStopping the agent…  (Ctrl+C again forces it)\n")
         sys.stderr.flush()
@@ -272,6 +276,7 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
     if job is not None:
         job.close()                  # anything the agent left running goes with it (the job kills on close)
     code = 124 if timed_out else (proc.returncode if proc.returncode is not None else 1)
+    done.set()
     return (code, "".join(out_chunks), "".join(err_chunks), duration, timed_out,
             idle_closed)
 
@@ -284,6 +289,45 @@ def _say_suspended(meter, label: str, lost: float) -> None:
     else:
         sys.stderr.write(f"[{label}] {text}\n")
         sys.stderr.flush()
+
+
+def _start_exit_watchdog(proc: subprocess.Popen, job: proctree.Job | None, activity: dict,
+                         done: Any, log_path: Path) -> None:
+    """A last resort for an agent that printed its final event and then left `execute` stuck.
+
+    The loop in `execute` closes an agent that stays alive after its final event, but a run was seen where it
+    did not (codex on Windows: the step never returned and the person had to kill `codex.exe` by hand). This
+    thread does not depend on that loop: `SPECKFISH_EXIT_WATCHDOG` seconds (default 120, 0 = off) after the
+    final event it writes where every thread of speckfish is (`<step>.hang.txt`, next to the log: that is the
+    evidence of what blocked), says so, and stops the agent's whole tree so `execute` can return.
+    """
+    import faulthandler
+    import threading
+
+    limit = env_number("SPECKFISH_EXIT_WATCHDOG", 120.0)
+    if limit <= 0:
+        return
+
+    def watch() -> None:
+        while not done.wait(1.0):
+            if not activity["final"] or time.time() - activity["t"] < limit:
+                continue
+            report = log_path.with_suffix(".hang.txt")
+            with contextlib.suppress(Exception), report.open("w", encoding="utf-8") as fh:
+                fh.write(f"agent pid {proc.pid}, alive={proc.poll() is None}; it sent its final event "
+                         f"{time.time() - activity['t']:.0f}s ago and execute() had not returned.\n"
+                         f"Where every thread of speckfish was:\n\n")
+                fh.flush()
+                faulthandler.dump_traceback(file=fh, all_threads=True)
+            with contextlib.suppress(Exception):
+                sys.stderr.write(f"\nThe agent finished {limit:.0f}s ago and speckfish was still waiting: "
+                                 f"stopping it. Where it was stuck: {norm(report)}\n")
+                sys.stderr.flush()
+            with contextlib.suppress(Exception):
+                _kill_tree(proc, job)
+            return
+
+    threading.Thread(target=watch, daemon=True, name="speckfish-exit-watchdog").start()
 
 
 def _is_final_event(line: str) -> bool:

@@ -3,6 +3,10 @@
 Every release is published with the wheel, the source distribution and `SHA256SUMS.txt` on
 <https://github.com/jamartif/speckfish/releases>.
 
+## v0.4.2 — 2026-11-28
+
+- **A step that cannot return after the agent's final event is stopped by a watchdog, and says where it was stuck.** A `codex` run of `implement` on Windows printed `turn.completed`, kept showing "finishing" for seven minutes and never returned (no `state.json`, no `.meta.json`); the person had to kill `codex.exe` by hand. The loop that closes an agent 45 s after its final event did not fire, and the cause was not found. A separate thread now acts `SPECKFISH_EXIT_WATCHDOG` seconds (default 120, `0` turns it off) after the final event: it writes where every thread of speckfish was to `logs/<step>.hang.txt` (that is the evidence of what blocked), says so on screen, and stops the agent's whole process tree so the step can return and the run goes on. Please attach that file if you see the message.
+
 ## v0.4.1 — 2026-11-28
 
 - **`implement` fixes a broken build instead of stopping at it.** The chunk prompt said "implement ONLY these tasks, and nothing else" and "if one is blocked, stop"; a build that failed because of code from an earlier task (a real case: a Room/kapt compiler error in an entity written by a previous chunk) was read as "blocked", so the agent diagnosed it, ticked nothing and stopped, and every retry hit the same error. The chunk prompt and the `implement` headless note now tell the agent to fix the cause of a failing build or test, even in earlier code, with the smallest change, and to report `BLOCKED` only for what it tried and could not fix.
