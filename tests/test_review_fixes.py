@@ -343,3 +343,33 @@ def test_ctrl_c_is_a_clean_exit(tmp_path, monkeypatch, capsys):
 
 def test_revise_default_timeout_is_an_hour():
     assert Config(root=Path(".")).timeouts["revise"] == 3600
+
+
+def test_exit_watchdog_stops_an_agent_the_loop_did_not_close(tmp_path, monkeypatch):
+    """The loop's own rules (grace, idle) are switched off, so only the watchdog can end this step."""
+    import time
+
+    from speckfish import runner as R
+    monkeypatch.setenv("SPECKFISH_RESULT_GRACE", "9999")
+    monkeypatch.setenv("SPECKFISH_IDLE_SECONDS", "9999")
+    monkeypatch.setenv("SPECKFISH_EXIT_WATCHDOG", "2")
+    script = ("import time; print('{\"type\":\"result\",\"result\":\"done\"}', flush=True); time.sleep(120)")
+    t0 = time.time()
+    run_dir = tmp_path / "run"
+    (run_dir / "logs").mkdir(parents=True)
+    inv = _fake_harness(script).build()
+    inv.env = {}
+    R.execute(_fake_harness(script), inv, "implement", tmp_path, run_dir, 600,
+                         stream=False, progress=False)
+    assert time.time() - t0 < 60
+    report = (run_dir / "logs" / "implement.hang.txt").read_text(encoding="utf-8")
+    assert "had not returned" in report and "Thread" in report
+
+
+def test_exit_watchdog_can_be_turned_off(tmp_path, monkeypatch):
+    from speckfish import runner as R
+    monkeypatch.setenv("SPECKFISH_EXIT_WATCHDOG", "0")
+    import threading
+    before = {t.name for t in threading.enumerate()}
+    R._start_exit_watchdog(None, None, {"final": True, "t": 0}, threading.Event(), tmp_path / "x.log")
+    assert {t.name for t in threading.enumerate()} == before
