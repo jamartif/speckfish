@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 # marker file (or glob) in the project root -> tools it needs
@@ -56,13 +57,23 @@ def from_plan(plan: Path) -> dict[str, str]:
     return out
 
 
-def _real(path: str | None) -> bool:
-    """On Windows `python` can be the Microsoft Store's stub in WindowsApps, which opens the Store instead."""
-    return bool(path) and "windowsapps" not in str(path).lower()
+def _real(tool: str, path: str | None) -> bool:
+    """Is `path` the tool? `python` in WindowsApps is either the Store's stub (it opens the Store) or a real
+    Python installed from the Store: only running it tells them apart. Other tools (winget, node...) live in
+    WindowsApps legitimately."""
+    if not path:
+        return False
+    if tool != "python" or "windowsapps" not in str(path).lower():
+        return True
+    try:
+        return subprocess.run([path, "-c", "import sys"], capture_output=True, timeout=5,
+                              check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
 
 
 def _have(tool: str) -> bool:
-    if any(_real(shutil.which(name)) for name in ALIASES.get(tool, (tool,))):
+    if any(_real(tool, shutil.which(name)) for name in ALIASES.get(tool, (tool,))):
         return True
     if tool == "java":                                   # gradlew and Maven honour JAVA_HOME
         home = os.environ.get("JAVA_HOME")

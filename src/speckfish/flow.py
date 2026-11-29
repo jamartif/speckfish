@@ -415,10 +415,12 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
         done, total = sum(1 for t in tasks if t["done"]), len(tasks)
         if not total or not next_chunk(tasks, 0, blocked):
             manual = open_manual(tasks)
-            left = [t["id"] for t in tasks if not t["done"] and t["id"] in blocked]
+            left = [t["id"] for t in tasks if not t["done"] and t["id"].upper() in blocked]
             if left:
                 out.update(stopped="blocked", error_kind="blocked",
-                           reason=f"{len(left)} task(s) the agent reported as blocked are left: {', '.join(left)}")
+                           reason=f"{len(left)} task(s) the agent reported as blocked are left: {', '.join(left)}"
+                                  + (f"; {len(manual)} marked [MANUAL] are for you: {', '.join(manual)}"
+                                     if manual else ""))
             else:
                 out["reason"] = (f"all {total} task(s) ticked" if not manual else
                                  f"the agent's part is done; {len(manual)} task(s) marked [MANUAL] are left for "
@@ -428,12 +430,13 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
             out.update(stopped="budget",
                        reason=budget.describe())
             return out
+        sent = {t["id"].upper() for t in next_chunk(tasks, chunk, blocked)}     # what this call is given
         res, switched = run_with_fallback(cfg, fallback, harness, lambda h, skip=frozenset(blocked): do_implement_chunk(
             cfg, feature, rid, h, chunk, stream, dry_run, skip=skip), sticky)
         if switched:
             out["switched"].append(f"implement: {switched}")
         budget.add(res)
-        blocked |= blocked_ids(res.blocked)
+        blocked |= blocked_ids(res.blocked) & sent      # an id the agent made up, or one not sent, is not skipped
         out["steps"].append({"kind": "implement", **res.to_dict()})
         if not res.ok:
             out.update(stopped="blocked" if res.error_kind == "blocked" else "implement",

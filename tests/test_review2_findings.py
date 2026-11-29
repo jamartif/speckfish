@@ -29,26 +29,34 @@ def _watchdogs():
     return [t for t in threading.enumerate() if t.name == "speckfish-exit-watchdog" and t.is_alive()]
 
 
-def test_the_watchdog_ends_even_when_the_loop_raises(tmp_path, monkeypatch):
+@pytest.mark.skipif(sys.platform == "win32", reason="checks the pid with signal 0")
+def test_an_unexpected_error_stops_the_agent_and_the_watchdog(tmp_path, monkeypatch):
+    import os
+    pidfile = tmp_path / "agent.pid"
     monkeypatch.setenv("SPECKFISH_POLL_SECONDS", "0.05")
-    monkeypatch.setattr(R, "_say_suspended", lambda *a: None)
 
     def boom(self):
         raise RuntimeError("the loop broke")
 
     monkeypatch.setattr(proctree.ConsoleGuard, "tick", boom)
-    monkeypatch.setattr(R, "is_windows", lambda: False)
+    monkeypatch.setattr(proctree.ConsoleGuard, "__init__", lambda self, **k: setattr(self, "enabled", True))
+    monkeypatch.setattr(proctree.ConsoleGuard, "__enter__", lambda self: self)
+    monkeypatch.setattr(proctree.ConsoleGuard, "__exit__", lambda self, *a: None)
     before = len(_watchdogs())
+    script = f"import os, time; open({str(pidfile)!r}, 'w').write(str(os.getpid())); time.sleep(60)"
     with pytest.raises(RuntimeError):
-        # `tick` runs once the process is seen alive; the guard is only built enabled on Windows, so call it
-        # through a patched __enter__ result
-        monkeypatch.setattr(proctree.ConsoleGuard, "__init__", lambda self, **k: setattr(self, "enabled", True))
-        monkeypatch.setattr(proctree.ConsoleGuard, "__enter__", lambda self: self)
-        monkeypatch.setattr(proctree.ConsoleGuard, "__exit__", lambda self, *a: None)
-        _exec(tmp_path, "import time; time.sleep(30)")
+        _exec(tmp_path, script)
+    assert pidfile.exists()
+    pid = int(pidfile.read_text())
     deadline = time.time() + 5
-    while len(_watchdogs()) > before and time.time() < deadline:
-        time.sleep(0.1)
+    alive = True
+    while alive and time.time() < deadline:
+        try:
+            os.kill(pid, 0)
+            time.sleep(0.05)
+        except ProcessLookupError:
+            alive = False
+    assert alive is False, "the agent was left running after the error"
     assert len(_watchdogs()) <= before
 
 
@@ -184,12 +192,13 @@ def test_the_agent_is_told_not_to_weaken_tests_and_to_list_what_it_touched():
     assert "never delete, skip or weaken a test" in prompts.SKILL_SPECS["implement"]["headless_note"]
 
 
-def test_the_editor_commands_quote_what_the_user_types():
+def test_the_editor_commands_never_put_the_users_text_on_a_command_line():
     from speckfish import editors as E
     for text in (E.copilot_prompt("review", E.STEPS["review"], "speckfish"),
                  E.claude_command("review", E.STEPS["review"], "speckfish"),
                  E.codex_prompt("review", E.STEPS["review"], "speckfish")):
-        assert "single-quoted" in text
+        assert "@.speckfish/input.md" in text and "Never put the user's text on" in text
+        assert "single-quoted" not in text
 
 
 def test_installing_skills_is_not_the_default_answer(tmp_path, monkeypatch):
@@ -201,3 +210,74 @@ def test_installing_skills_is_not_the_default_answer(tmp_path, monkeypatch):
     shell.confirm = lambda q, default=True: asked.append(default) or default
     shell.offer_skills("copilot")
     assert asked == [False]
+
+
+def test_only_a_task_that_was_sent_can_be_marked_blocked(tmp_path, monkeypatch):
+    feat = _feature(tmp_path)
+    sent_to_agent = []
+
+    def chunk(cfg, feature, rid, h, chunk=5, stream=True, dry_run=False, skip=frozenset()):
+        todo = [t["id"] for t in W.next_chunk(W.parse_tasks(feature / "tasks.md"), chunk, skip)]
+        sent_to_agent.append(todo)
+        text = (feature / "tasks.md").read_text(encoding="utf-8")
+        for t in todo:
+            text = text.replace(f"- [ ] {t} ", f"- [x] {t} ")
+        (feature / "tasks.md").write_text(text, encoding="utf-8")
+        # T009 does not exist here, JDK17 is not a task id of the block, t002 is the same task in lower case
+        return StepResult(step="x", kind="implement", ok=True, exit_code=0, duration_s=1.0,
+                          blocked=["T009 - depends on T002", "JDK17 not installed"])
+
+    monkeypatch.setattr(flow, "do_implement_chunk", chunk)
+    flow.implement_loop(Config(root=tmp_path), feat, "rid", NS(name="fake"), chunk=1)
+    assert sent_to_agent == [["T001"], ["T002"], ["T003"]]        # nothing was skipped on the agent's say-so
+
+
+def test_blocked_ids_ignore_case():
+    assert W.blocked_ids(["t002 - needs the phone"]) == {"T002"}
+    assert [t["id"] for t in W.next_chunk([{"id": "T002", "done": False}], 5, {"T002"})] == []
+
+
+def test_blocked_and_manual_tasks_are_both_named(tmp_path):
+    feat = _feature(tmp_path)
+    (feat / "tasks.md").write_text("# T\n- [ ] T001 a\n- [ ] T002 [MANUAL] phone\n", encoding="utf-8")
+    # T001 was reported blocked in this run: only T001 (blocked) and T002 (yours) remain
+    import speckfish.flow as F
+    calls = {"n": 0}
+
+    def chunk(cfg, feature, rid, h, chunk=5, stream=True, dry_run=False, skip=frozenset()):
+        calls["n"] += 1
+        return StepResult(step="x", kind="implement", ok=True, exit_code=0, duration_s=1.0, blocked=["T001 - no JDK"])
+
+    orig = F.do_implement_chunk
+    F.do_implement_chunk = chunk
+    try:
+        out = F.implement_loop(Config(root=tmp_path), feat, "rid", NS(name="fake"))
+    finally:
+        F.do_implement_chunk = orig
+    assert out["stopped"] == "blocked" and "T001" in out["reason"] and "[MANUAL] are for you: T002" in out["reason"]
+
+
+def test_a_store_python_that_works_counts_and_the_stub_does_not(monkeypatch):
+    store = r"C:\Users\x\AppData\Local\Microsoft\WindowsApps\python.exe"
+    calls = []
+
+    class Done:
+        def __init__(self, code):
+            self.returncode = code
+
+    monkeypatch.setattr(toolchain.shutil, "which", lambda t, path=None: store if t == "python" else None)
+    monkeypatch.setattr(toolchain.subprocess, "run", lambda *a, **k: calls.append(a[0]) or Done(0))
+    assert toolchain._have("python") is True and calls == [[store, "-c", "import sys"]]
+    monkeypatch.setattr(toolchain.subprocess, "run", lambda *a, **k: Done(9009))     # the stub: opens the Store
+    assert toolchain._have("python") is False
+    # other tools in WindowsApps are real, and nothing is run to find out
+    monkeypatch.setattr(toolchain.shutil, "which", lambda t, path=None: r"C:\x\WindowsApps\winget.exe")
+    monkeypatch.setattr(toolchain.subprocess, "run", lambda *a, **k: pytest.fail("must not run"))
+    assert toolchain._have("winget") is True
+
+
+def test_the_text_file_argument_is_read_from_inside_the_project(tmp_path):
+    (tmp_path / ".speckfish").mkdir()
+    (tmp_path / ".speckfish" / "input.md").write_text("build a 'quoted' $(thing) & more", encoding="utf-8")
+    text, source = prompts.read_input("@.speckfish/input.md", tmp_path)
+    assert "build a 'quoted' $(thing) & more" in text and "data to work from" in text and source is not None

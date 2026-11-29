@@ -367,8 +367,11 @@ def test_exit_watchdog_stops_an_agent_the_loop_did_not_close(tmp_path, monkeypat
 
 
 def test_exit_watchdog_can_be_turned_off(tmp_path, monkeypatch):
+    import threading
+
     from speckfish import runner as R
     monkeypatch.setenv("SPECKFISH_EXIT_WATCHDOG", "0")
-    import threading
+    started = []
+    monkeypatch.setattr(threading, "Thread", lambda *a, **k: started.append(k.get("name")) or None)
     R._start_exit_watchdog(None, None, {"final": True, "t": 0}, threading.Event(), tmp_path / "x.log")
-    assert not any(t.name == "speckfish-exit-watchdog" for t in threading.enumerate())
+    assert started == []                                   # no thread was even created, whatever else is alive

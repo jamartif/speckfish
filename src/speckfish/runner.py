@@ -293,6 +293,10 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
         if proc.poll() is None:      # an unexpected error must not leave the agent running (sandbox off)
             with contextlib.suppress(Exception):
                 _kill_tree(proc, job)
+        with contextlib.suppress(Exception):
+            log.close()              # both are idempotent: the normal path has closed them already
+        if job is not None:
+            job.close()
 
 
 def _say_suspended(meter, label: str, lost: float) -> None:

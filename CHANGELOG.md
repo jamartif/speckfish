@@ -26,6 +26,13 @@ A second review (0.4.0 to 0.4.2), also checked point by point:
 - **The agent is told never to delete, skip or weaken a test to make the build pass**, and to list every file it changed outside its tasks.
 - `/harness` asks `[y/N]` before running `init --integration` (it writes files), and the editor commands tell the agent to pass what you type as one quoted argument.
 
+A third pass on the same work:
+
+- **The editor commands no longer put your text on a command line.** Quoting differs in bash, PowerShell and cmd.exe (and in cmd.exe single quotes protect nothing), so the Copilot, Claude and Codex commands now tell the agent to write what you typed to `.speckfish/input.md` and pass `@.speckfish/input.md`, which speckfish reads as data from inside the project. The Claude command is allowed to write only that file.
+- **The Microsoft Store check is limited to `python`, and runs it.** `WindowsApps` also holds real Pythons and tools like winget: only the Store's stub (which opens the Store) is rejected.
+- **An unexpected error in `execute` also closes the log and the Windows job.**
+- **A task is skipped as blocked only if it was in the chunk that was sent** (not an id the agent made up, or `JDK17 not installed`), ids compare in upper case, and when blocked and `[MANUAL]` tasks are both left the message names both.
+
 Looked at and left alone: `require_skill` takes the directory the agent runs in, which is where the agent itself looks for its skills.
 
 Not changed, on purpose: the stale-lock takeover race remains (two processes seeing the same old lock; the second can delete the first's new one) and so does the use of the wall clock to detect a suspension, which cannot tell a long NTP step forward from a sleep on Linux.

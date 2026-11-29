@@ -156,7 +156,7 @@ def blocked_ids(reasons: list[str]) -> set[str]:
     for reason in reasons:
         m = re.match(r"\W*([A-Za-z]{1,6}-?\d+)\b", reason)
         if m:
-            ids.add(m.group(1))
+            ids.add(m.group(1).upper())
     return ids
 
 
@@ -204,5 +204,5 @@ def next_chunk(tasks: list[dict], size: int, skip: set[str] | frozenset[str] = f
     `[MANUAL]` tasks are left out: they are for a person. So are the ids in `skip` (tasks the agent has
     already reported as blocked in this run: sending them again only repeats the same wall).
     """
-    pending = [t for t in tasks if not t["done"] and not t.get("manual") and t["id"] not in skip]
+    pending = [t for t in tasks if not t["done"] and not t.get("manual") and t["id"].upper() not in skip]
     return pending if size <= 0 else pending[:size]
