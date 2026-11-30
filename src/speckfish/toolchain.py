@@ -10,6 +10,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import subprocess
 from pathlib import Path
 
 # marker file (or glob) in the project root -> tools it needs
@@ -18,7 +19,8 @@ MARKERS: tuple[tuple[str, tuple[str, ...]], ...] = (
     ("pom.xml", ("java", "mvn")),
     ("package.json", ("node", "npm")),
     ("Cargo.toml", ("cargo",)), ("go.mod", ("go",)),
-    ("*.csproj", ("dotnet",)), ("*.sln", ("dotnet",)),
+    ("*.csproj", ("dotnet",)), ("*.sln", ("dotnet",)), ("*.slnx", ("dotnet",)), ("global.json", ("dotnet",)),
+    ("Directory.Build.props", ("dotnet",)), ("src/*/*.csproj", ("dotnet",)),
     ("pubspec.yaml", ("flutter",)), ("Gemfile", ("ruby",)),
 )
 
@@ -55,8 +57,23 @@ def from_plan(plan: Path) -> dict[str, str]:
     return out
 
 
+def _real(tool: str, path: str | None) -> bool:
+    """Is `path` the tool? `python` in WindowsApps is either the Store's stub (it opens the Store) or a real
+    Python installed from the Store: only running it tells them apart. Other tools (winget, node...) live in
+    WindowsApps legitimately."""
+    if not path:
+        return False
+    if tool != "python" or "windowsapps" not in str(path).lower():
+        return True
+    try:
+        return subprocess.run([path, "-c", "import sys"], capture_output=True, timeout=5,
+                              check=False).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
 def _have(tool: str) -> bool:
-    if any(shutil.which(name) for name in ALIASES.get(tool, (tool,))):
+    if any(_real(tool, shutil.which(name)) for name in ALIASES.get(tool, (tool,))):
         return True
     if tool == "java":                                   # gradlew and Maven honour JAVA_HOME
         home = os.environ.get("JAVA_HOME")
@@ -82,8 +99,10 @@ def needed(root: Path, extra: str = "", plan: Path | None = None) -> dict[str, s
     return out
 
 
-def missing(root: Path, extra: str = "", plan: Path | None = None) -> list[str]:
+def missing(root: Path, extra: str = "", plan: Path | None = None, skip: str = "") -> list[str]:
     """One line per tool that is needed and not on PATH ('' list = all there, or the check is off)."""
     if os.environ.get("SPECKFISH_SKIP_TOOL_CHECK") == "1":
         return []
-    return [f"{tool} ({why})" for tool, why in needed(root, extra, plan).items() if not _have(tool)]
+    ignored = {t.strip() for t in skip.split(",") if t.strip()}
+    return [f"{tool} ({why})" for tool, why in needed(root, extra, plan).items()
+            if tool not in ignored and not _have(tool)]

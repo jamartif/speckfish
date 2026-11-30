@@ -3,6 +3,40 @@
 Every release is published with the wheel, the source distribution and `SHA256SUMS.txt` on
 <https://github.com/jamartif/speckfish/releases>.
 
+## Unreleased
+
+From a review of 0.3.0 and 0.3.1, each point checked against the code before it was changed:
+
+- **Security: a repository can no longer grant itself "no sandbox".** `config unsafe=true` and `/harness codex --save` wrote `unsafe: true` into `.speckfish/config.json`, which travels with a clone: whoever cloned the repository inherited the consent. It is now kept per project in `~/.speckfish/unsafe.json`, an `unsafe` in the repo's config is ignored (and the refusal says so), and it is never written to the repo. If you had saved it, run `speckfish config unsafe=true` once more.
+- **Security: a model name is a name.** A repo's config could carry `model: "--dangerously-…"` into the agent's command line. Names must now be plain identifiers (`config model=`, `--model`, `/model`); an invalid one in the repo's config is ignored.
+- **Linux and macOS: the agent's children are stopped even when the process we launched had already exited** (a shell that leaves a background child). The group is signalled by its id (the pid, as it is started in its own session) instead of being skipped or looked up with `getpgid`.
+- **Windows: the job-object and console calls declare their types** (`restype`/`argtypes`), so a 64-bit handle is no longer truncated to 32 bits. The small window between starting the agent and putting it in the job is documented.
+- **A terminal escape sequence in an agent's command or path is not printed** (window titles, cursor moves, control characters are stripped from the status line).
+- **A `state.json` that is not valid JSON is kept as `state.json.corrupt-<time>`** before the run's history is rewritten.
+- **A read-only folder no longer makes every step wait 10 s for a lock** that can never be taken.
+- **The alternate-screen exit hook is registered once**, not on every entry.
+- **A clock set back during a step no longer extends its timeout**, and a step cancelled with Ctrl+C reports its suspended time.
+
+A second review (0.4.0 to 0.4.2), also checked point by point:
+
+- **The exit watchdog cannot outlive `execute`.** `done.set()` is in a `finally`, and an unexpected error stops the agent's tree instead of leaving it running with the sandbox off.
+- **The default watchdog waits for the grace you set** (`SPECKFISH_RESULT_GRACE` + 60 s at least); a value set in `SPECKFISH_EXIT_WATCHDOG` is still taken as given. A step the watchdog had to close is closed like an idle one (the agent had finished), not reported as a failure. The Windows job is ended under a lock, so two threads never use a closed handle.
+- **A task the agent reported as `BLOCKED` is not sent again in the same run** (the loop stops when only blocked ones are left); a `BLOCKED: <task id> - <the reason>` that merely echoes the instruction is not a report.
+- **Build tools:** `.slnx`, `global.json`, `Directory.Build.props` and `src/*/*.csproj` mark a .NET project; the Microsoft Store `python` stub is not Python; `config skip_tools="node"` leaves out a tool the check got wrong for one project. (`config require_tools=` and `skip_tools=` were documented but rejected as unknown keys: fixed.)
+- **The agent is told never to delete, skip or weaken a test to make the build pass**, and to list every file it changed outside its tasks.
+- `/harness` asks `[y/N]` before running `init --integration` (it writes files), and the editor commands tell the agent to pass what you type as one quoted argument.
+
+A third pass on the same work:
+
+- **The editor commands no longer put your text on a command line.** Quoting differs in bash, PowerShell and cmd.exe (and in cmd.exe single quotes protect nothing), so the Copilot, Claude and Codex commands now tell the agent to write what you typed to `.speckfish/input.md` and pass `@.speckfish/input.md`, which speckfish reads as data from inside the project. The Claude command is allowed to write only that file.
+- **The Microsoft Store check is limited to `python`, and runs it.** `WindowsApps` also holds real Pythons and tools like winget: only the Store's stub (which opens the Store) is rejected.
+- **An unexpected error in `execute` also closes the log and the Windows job.**
+- **A task is skipped as blocked only if it was in the chunk that was sent** (not an id the agent made up, or `JDK17 not installed`), ids compare in upper case, and when blocked and `[MANUAL]` tasks are both left the message names both.
+
+Looked at and left alone: `require_skill` takes the directory the agent runs in, which is where the agent itself looks for its skills.
+
+Not changed, on purpose: the stale-lock takeover race remains (two processes seeing the same old lock; the second can delete the first's new one) and so does the use of the wall clock to detect a suspension, which cannot tell a long NTP step forward from a sleep on Linux.
+
 ## v0.4.2 — 2026-11-28
 
 - **A step that cannot return after the agent's final event is stopped by a watchdog, and says where it was stuck.** A `codex` run of `implement` on Windows printed `turn.completed`, kept showing "finishing" for seven minutes and never returned (no `state.json`, no `.meta.json`); the person had to kill `codex.exe` by hand. The loop that closes an agent 45 s after its final event did not fire, and the cause was not found. A separate thread now acts `SPECKFISH_EXIT_WATCHDOG` seconds (default 120, `0` turns it off) after the final event: it writes where every thread of speckfish was to `logs/<step>.hang.txt` (that is the evidence of what blocked), says so on screen, and stops the agent's whole process tree so the step can return and the run goes on. Please attach that file if you see the message.

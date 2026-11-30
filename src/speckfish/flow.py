@@ -16,7 +16,15 @@ from . import steps as S
 from .config import Config, find_report, norm, parse_consolidated
 from .runner import StepResult, run_step
 from .store import read_json_cached, write_json_atomic
-from .workspace import changed_besides, count_tasks, git_snapshot, next_chunk, open_manual, parse_tasks
+from .workspace import (
+    blocked_ids,
+    changed_besides,
+    count_tasks,
+    git_snapshot,
+    next_chunk,
+    open_manual,
+    parse_tasks,
+)
 
 _MARKS = re.compile(r"\[[ xX]\]")
 
@@ -306,6 +314,8 @@ def chunk_args(chunk: list[dict]) -> str:
         f"edit per task, never left for the end. Do not start any other task. If the build or the "
         f"tests fail, fix the cause even when it is in code from an earlier task or outside these "
         f"tasks (the smallest change that makes them pass): a task is not done on a broken build. "
+        f"Never delete, skip or weaken a test to make the build pass, and list every file you changed "
+        f"outside these tasks in your final message. "
         f"Do not stop at a build error you can fix. When all of them are "
         f"done, or one is blocked, stop and say which. For every task you could not finish (a missing "
         f"tool, a device, a decision you cannot make) do not tick it and end your final message with one "
@@ -328,10 +338,11 @@ def _unticked(feature: Path, ids: list[str]) -> list[dict]:
 
 
 def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
-                       stream: bool = True, dry_run: bool = False) -> StepResult:
+                       stream: bool = True, dry_run: bool = False,
+                       skip: frozenset[str] = frozenset()) -> StepResult:
     """Implement the next `chunk` pending tasks, then make sure the ones that got done are ticked."""
     name = feature.name
-    tasks = next_chunk(parse_tasks(feature / "tasks.md"), chunk)
+    tasks = next_chunk(parse_tasks(feature / "tasks.md"), chunk, skip)
     label = unique_label(cfg, rid, f"implement-{name}")
     if not tasks:
         return StepResult(step=label, kind="implement", ok=True, exit_code=0, duration_s=0.0,
@@ -392,30 +403,40 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
     budget = budget or Budget(None)
     out: dict = {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
     stalled, sticky = 0, {}
-    gone = [] if dry_run else toolchain.missing(cfg.root, cfg.require_tools, feature / "plan.md")
+    blocked: set[str] = set()              # reported by the agent in this run: not sent again
+    gone = [] if dry_run else toolchain.missing(cfg.root, cfg.require_tools, feature / "plan.md", cfg.skip_tools)
     if gone and next_chunk(parse_tasks(feature / "tasks.md"), 0):
         out.update(stopped="blocked", error_kind="blocked",
                    reason="not installed: " + "; ".join(gone) + ". Install it (or set "
-                          "SPECKFISH_SKIP_TOOL_CHECK=1) and run `implement` again; nothing was started")
+                          "SPECKFISH_SKIP_TOOL_CHECK=1, or `config skip_tools=<tool>` for one it got wrong) and run `implement` again; nothing was started")
         return out
     for _ in range(max_chunks or 10_000):
         tasks = parse_tasks(feature / "tasks.md")
         done, total = sum(1 for t in tasks if t["done"]), len(tasks)
-        if not total or not next_chunk(tasks, 0):
+        if not total or not next_chunk(tasks, 0, blocked):
             manual = open_manual(tasks)
-            out["reason"] = (f"all {total} task(s) ticked" if not manual else
-                             f"the agent's part is done; {len(manual)} task(s) marked [MANUAL] are left for "
-                             f"you: {', '.join(manual)}")
+            left = [t["id"] for t in tasks if not t["done"] and t["id"].upper() in blocked]
+            if left:
+                out.update(stopped="blocked", error_kind="blocked",
+                           reason=f"{len(left)} task(s) the agent reported as blocked are left: {', '.join(left)}"
+                                  + (f"; {len(manual)} marked [MANUAL] are for you: {', '.join(manual)}"
+                                     if manual else ""))
+            else:
+                out["reason"] = (f"all {total} task(s) ticked" if not manual else
+                                 f"the agent's part is done; {len(manual)} task(s) marked [MANUAL] are left for "
+                                 f"you: {', '.join(manual)}")
             return out
         if budget.exhausted:
             out.update(stopped="budget",
                        reason=budget.describe())
             return out
-        res, switched = run_with_fallback(cfg, fallback, harness, lambda h: do_implement_chunk(
-            cfg, feature, rid, h, chunk, stream, dry_run), sticky)
+        sent = {t["id"].upper() for t in next_chunk(tasks, chunk, blocked)}     # what this call is given
+        res, switched = run_with_fallback(cfg, fallback, harness, lambda h, skip=frozenset(blocked): do_implement_chunk(
+            cfg, feature, rid, h, chunk, stream, dry_run, skip=skip), sticky)
         if switched:
             out["switched"].append(f"implement: {switched}")
         budget.add(res)
+        blocked |= blocked_ids(res.blocked) & sent      # an id the agent made up, or one not sent, is not skipped
         out["steps"].append({"kind": "implement", **res.to_dict()})
         if not res.ok:
             out.update(stopped="blocked" if res.error_kind == "blocked" else "implement",

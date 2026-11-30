@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import time
@@ -203,82 +204,99 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
     t_err.start()
     done = threading.Event()          # set when this function is about to return: stops the watchdog
     _start_exit_watchdog(proc, job, activity, done, log_path)
-    timed_out = False
-    idle_closed = False
-    # an agent can finish its work and never exit (EGM's final pass does this): a long silence with
-    # the process still alive is a finished run, not a hang worth burning the whole timeout on
-    idle_limit = int(env_number("SPECKFISH_IDLE_SECONDS", 600))
-    # once the agent has printed its final event ("result" / "turn.completed") a process that does not
-    # exit is only hanging on its way out (seen with Claude on Windows: 10 minutes after the last report)
-    grace = int(env_number("SPECKFISH_RESULT_GRACE", 45))
-    # how often the timeout and the inactivity rule are looked at: it is the latency of both
-    poll = env_number("SPECKFISH_POLL_SECONDS", 1.0, minimum=0.01)
-    # A pause longer than this between two looks at the process is the computer being suspended (sleep,
-    # Modern Standby, hibernation), not the agent being silent: everything is frozen while it lasts. Counting
-    # it made a step "wrote nothing for 600s" and last four hours, and killed it on waking.
-    suspend_gap = env_number("SPECKFISH_SUSPEND_SECONDS", 30.0, minimum=1.0)
-    suspended = 0.0
-    guard = proctree.ConsoleGuard(enabled=is_windows())
     try:
-        with guard:
-            last_look = time.time()
-            while True:
-                try:
-                    proc.wait(timeout=poll)
-                    exited = True
-                except subprocess.TimeoutExpired:
-                    exited = False
-                now = time.time()
-                gap, last_look = now - last_look, now
-                if gap > suspend_gap:
-                    lost = gap - poll
-                    suspended += lost
-                    started += lost                              # the deadlines move by what was lost
-                    activity["t"] = min(activity["t"] + lost, now)   # and so does the silence clock
-                    _say_suspended(meter, label or step, lost)
-                if exited:
+        timed_out = False
+        idle_closed = False
+        # an agent can finish its work and never exit (EGM's final pass does this): a long silence with
+        # the process still alive is a finished run, not a hang worth burning the whole timeout on
+        idle_limit = int(env_number("SPECKFISH_IDLE_SECONDS", 600))
+        # once the agent has printed its final event ("result" / "turn.completed") a process that does not
+        # exit is only hanging on its way out (seen with Claude on Windows: 10 minutes after the last report)
+        grace = int(env_number("SPECKFISH_RESULT_GRACE", 45))
+        # how often the timeout and the inactivity rule are looked at: it is the latency of both
+        poll = env_number("SPECKFISH_POLL_SECONDS", 1.0, minimum=0.01)
+        # A pause longer than this between two looks at the process is the computer being suspended (sleep,
+        # Modern Standby, hibernation), not the agent being silent: everything is frozen while it lasts. Counting
+        # it made a step "wrote nothing for 600s" and last four hours, and killed it on waking.
+        suspend_gap = env_number("SPECKFISH_SUSPEND_SECONDS", 30.0, minimum=1.0)
+        suspended = 0.0
+        guard = proctree.ConsoleGuard(enabled=is_windows())
+        try:
+            with guard:
+                last_look = time.time()
+                while True:
+                    try:
+                        proc.wait(timeout=poll)
+                        exited = True
+                    except subprocess.TimeoutExpired:
+                        exited = False
+                    now = time.time()
+                    gap, last_look = now - last_look, now
+                    if gap < 0:
+                        # the clock was set back (NTP, a manual change): keep the deadlines where they were
+                        started += gap
+                        activity["t"] += gap
+                    elif gap > suspend_gap:
+                        lost = gap - poll
+                        suspended += lost
+                        started += lost                              # the deadlines move by what was lost
+                        activity["t"] = min(activity["t"] + lost, now)   # and so does the silence clock
+                        _say_suspended(meter, label or step, lost)
+                    if exited:
+                        break
+                    guard.tick()                    # an agent that put the console in raw mode kills Ctrl+C
+                    limit = min(idle_limit, grace) if activity["final"] and idle_limit else idle_limit
+                    if limit and now - activity["t"] >= limit:
+                        idle_closed = True
+                    elif now - started >= timeout:
+                        timed_out = True
+                    else:
+                        continue
+                    _stop_and_report(proc, job)
+                    with contextlib.suppress(subprocess.TimeoutExpired):
+                        proc.wait(timeout=30)
                     break
-                guard.tick()                    # an agent that put the console in raw mode kills Ctrl+C
-                limit = min(idle_limit, grace) if activity["final"] and idle_limit else idle_limit
-                if limit and now - activity["t"] >= limit:
-                    idle_closed = True
-                elif now - started >= timeout:
-                    timed_out = True
-                else:
-                    continue
-                _stop_and_report(proc, job)
-                with contextlib.suppress(subprocess.TimeoutExpired):
-                    proc.wait(timeout=30)
-                break
-    except KeyboardInterrupt:
-        # Ctrl+C reaches speckfish, not the agent's own process group: stop the whole tree or it
-        # keeps running (and writing, with the sandbox off) after the command is gone
-        done.set()
-        meter.stop()
-        sys.stderr.write("\nStopping the agent…  (Ctrl+C again forces it)\n")
-        sys.stderr.flush()
-        _stop_and_report(proc, job)
+        except KeyboardInterrupt:
+            # Ctrl+C reaches speckfish, not the agent's own process group: stop the whole tree or it
+            # keeps running (and writing, with the sandbox off) after the command is gone
+            done.set()
+            meter.stop()
+            if stats is not None:
+                stats["suspended_s"] = suspended
+            sys.stderr.write("\nStopping the agent…  (Ctrl+C again forces it)\n")
+            sys.stderr.flush()
+            _stop_and_report(proc, job)
+            with contextlib.suppress(Exception):
+                log.close()
+            if job is not None:
+                job.close()
+            raise
+        # the clock stops here, before the work of closing: joining the readers and clearing the status line can
+        # block (a stuck console, a slow disk) and that is not time the agent spent
+        duration = time.time() - started
+        if activity.get("watchdog") and not timed_out:
+            idle_closed = True           # the agent had finished: the watchdog ending its tree is not its failure
+        if stats is not None:
+            stats["suspended_s"] = suspended
+        t_out.join(timeout=15)
+        t_err.join(timeout=5)
         with contextlib.suppress(Exception):
             log.close()
+        meter.stop()
+        if job is not None:
+            job.close()                  # anything the agent left running goes with it (the job kills on close)
+        code = 124 if timed_out else (proc.returncode if proc.returncode is not None else 1)
+        return (code, "".join(out_chunks), "".join(err_chunks), duration, timed_out,
+                idle_closed)
+    finally:
+        done.set()          # also when something unexpected is raised: the watchdog must not outlive this call
+        if proc.poll() is None:      # an unexpected error must not leave the agent running (sandbox off)
+            with contextlib.suppress(Exception):
+                _kill_tree(proc, job)
+        with contextlib.suppress(Exception):
+            log.close()              # both are idempotent: the normal path has closed them already
         if job is not None:
             job.close()
-        raise
-    # the clock stops here, before the work of closing: joining the readers and clearing the status line can
-    # block (a stuck console, a slow disk) and that is not time the agent spent
-    duration = time.time() - started
-    if stats is not None:
-        stats["suspended_s"] = suspended
-    t_out.join(timeout=15)
-    t_err.join(timeout=5)
-    with contextlib.suppress(Exception):
-        log.close()
-    meter.stop()
-    if job is not None:
-        job.close()                  # anything the agent left running goes with it (the job kills on close)
-    code = 124 if timed_out else (proc.returncode if proc.returncode is not None else 1)
-    done.set()
-    return (code, "".join(out_chunks), "".join(err_chunks), duration, timed_out,
-            idle_closed)
 
 
 def _say_suspended(meter, label: str, lost: float) -> None:
@@ -289,6 +307,16 @@ def _say_suspended(meter, label: str, lost: float) -> None:
     else:
         sys.stderr.write(f"[{label}] {text}\n")
         sys.stderr.flush()
+
+
+def _watchdog_limit() -> float:
+    """Seconds after the final event before the watchdog acts (0 = off)."""
+    limit = env_number("SPECKFISH_EXIT_WATCHDOG", 120.0)
+    if limit > 0 and not (os.environ.get("SPECKFISH_EXIT_WATCHDOG") or "").strip():
+        # the default is a last resort: it must not act before the grace the person set for a quiet agent. A
+        # value they set for the watchdog itself is taken as given
+        limit = max(limit, env_number("SPECKFISH_RESULT_GRACE", 45.0) + 60.0)
+    return limit
 
 
 def _start_exit_watchdog(proc: subprocess.Popen, job: proctree.Job | None, activity: dict,
@@ -304,7 +332,7 @@ def _start_exit_watchdog(proc: subprocess.Popen, job: proctree.Job | None, activ
     import faulthandler
     import threading
 
-    limit = env_number("SPECKFISH_EXIT_WATCHDOG", 120.0)
+    limit = _watchdog_limit()
     if limit <= 0:
         return
 
@@ -323,6 +351,7 @@ def _start_exit_watchdog(proc: subprocess.Popen, job: proctree.Job | None, activ
                 sys.stderr.write(f"\nThe agent finished {limit:.0f}s ago and speckfish was still waiting: "
                                  f"stopping it. Where it was stuck: {norm(report)}\n")
                 sys.stderr.flush()
+            activity["watchdog"] = True          # execute() reads it: the agent finished, only its exit hung
             with contextlib.suppress(Exception):
                 _kill_tree(proc, job)
             return
@@ -498,7 +527,12 @@ def record_state(cfg: Config, run_dir: Path, run_id: str, res: StepResult,
     with file_lock(state_path):
         # missing or not JSON (an older interrupted write): start it again. A file that is merely busy is
         # retried and then raised, never taken for empty (that would erase the run's history)
-        state = read_json_retry(state_path) or {}
+        state = read_json_retry(state_path)
+        if state is None and state_path.exists() and state_path.stat().st_size:
+            # there is something in it that is not JSON: keep it before the next write replaces it
+            with contextlib.suppress(OSError):
+                shutil.copy2(state_path, state_path.with_name(f"state.json.corrupt-{int(time.time())}"))
+        state = state or {}
         if not isinstance(state, dict):
             state = {}
         state.setdefault("run_id", run_id)
