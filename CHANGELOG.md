@@ -3,7 +3,9 @@
 Every release is published with the wheel, the source distribution and `SHA256SUMS.txt` on
 <https://github.com/jamartif/speckfish/releases>.
 
-## Unreleased
+## v0.4.3 — 2026-11-30
+
+Includes a security fix: a repository can no longer grant itself "no sandbox" (see the first item). If you had saved `unsafe` for a project, run `speckfish config unsafe=true` once more.
 
 From a review of 0.3.0 and 0.3.1, each point checked against the code before it was changed:
 
