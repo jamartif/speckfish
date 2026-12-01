@@ -12,6 +12,7 @@ import sys
 from datetime import datetime
 from pathlib import Path
 
+from . import decisions as D
 from . import ledger as L
 from . import prompts, toolchain
 from . import steps as S
@@ -167,6 +168,7 @@ def feature_state(cfg: Config, feature: Path) -> dict:
     name = feature.name
     tasks = parse_tasks(feature / "tasks.md")
     done, total = sum(1 for t in tasks if t["done"]), len(tasks)
+    parked = D.parked_ids(feature)                          # an open `blocking` decision parks its tasks
     review = latest_record(cfg, "review", name)
     current = review_is_current(feature, review)           # stats the documents: once, not twice
     blockers, majors = _review_counts(review, cfg, name) if current else (None, None)
@@ -175,7 +177,10 @@ def feature_state(cfg: Config, feature: Path) -> dict:
         "spec": (feature / "spec.md").exists(), "plan": (feature / "plan.md").exists(),
         "tasks": (feature / "tasks.md").exists(),
         "tasks_done": done, "tasks_total": total,
-        "tasks_pending": len(next_chunk(tasks, 0)),      # what the agent can still do
+        "tasks_pending": len(next_chunk(tasks, 0, parked)),      # what the agent can still do
+        "tasks_parked": [t["id"] for t in tasks if not t["done"] and not t.get("manual")
+                         and t["id"].upper() in parked],
+        "decisions": [e.to_dict() for e in D.open_entries(feature)],
         "tasks_manual": open_manual(tasks),              # what is left for a person
         "review": review, "review_current": current,
         "blockers": blockers, "majors": majors,
@@ -213,6 +218,9 @@ def next_step(cfg: Config, feature: Path, implement: bool = False, analyze: bool
     pending = st["tasks_pending"] if "tasks_pending" in st else st["tasks_total"] - st["tasks_done"]
     if st["tasks_total"] and pending > 0:
         return "implement", f"{pending} task(s) pending"
+    if st.get("tasks_parked"):
+        return None, (f"{len(st['tasks_parked'])} task(s) parked in decision-queue.md "
+                      f"({', '.join(st['tasks_parked'])}): `speckfish decide Qn --approve|--reject`")
     if drift and not st["drift"]:
         return "drift", "code written; compare it with the design"
     manual = st.get("tasks_manual") or []
@@ -385,6 +393,9 @@ def _verify_chunk(cfg: Config, feature: Path, rid: str, ids: list[str], before: 
         V.record_entry(folder, feature.name, t, state, before.get(t["id"]), after.get(t["id"]))
         if not V.counts_as_done(state, strict):
             failed.append(t["id"])
+        if state == V.VACUOUS:
+            D.add(feature, D.REVIEW_AFTER, f"the check of {t['id']} already passed before the work, so it "
+                  f"proves nothing", _rel(cfg, folder / f"{V._safe(t['id'])}.before.log"), t["id"])
         notes.append(f"{t['id']} {state}")
     if failed:
         set_task_marks(tasks_md, {i: False for i in failed})
@@ -397,7 +408,7 @@ def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int
                        skip: frozenset[str] = frozenset()) -> StepResult:
     """Implement the next `chunk` pending tasks, then make sure the ones that got done are ticked."""
     name = feature.name
-    tasks = next_chunk(parse_tasks(feature / "tasks.md"), chunk, skip)
+    tasks = next_chunk(parse_tasks(feature / "tasks.md"), chunk, frozenset(skip) | D.parked_ids(feature))
     label = unique_label(cfg, rid, f"implement-{name}")
     if not tasks:
         return StepResult(step=label, kind="implement", ok=True, exit_code=0, duration_s=0.0,
@@ -470,7 +481,7 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
     budget = budget or Budget(None)
     out: dict = {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
     stalled, sticky = 0, {}
-    blocked: set[str] = set()              # reported by the agent in this run: not sent again
+    blocked: set[str] = set()              # reported by the agent: parked in the decision queue, not sent again
     gone = [] if dry_run else toolchain.missing(cfg.root, cfg.require_tools, feature / "plan.md", cfg.skip_tools)
     if gone and next_chunk(parse_tasks(feature / "tasks.md"), 0):
         out.update(stopped="blocked", error_kind="blocked",
@@ -480,6 +491,7 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
     for _ in range(max_chunks or 10_000):
         tasks = parse_tasks(feature / "tasks.md")
         done, total = sum(1 for t in tasks if t["done"]), len(tasks)
+        blocked |= D.parked_ids(feature)   # a person has not decided yet: carry on with the independent tasks
         if not total or not next_chunk(tasks, 0, blocked):
             manual = open_manual(tasks)
             left = [t["id"] for t in tasks if not t["done"] and t["id"].upper() in blocked]
@@ -502,8 +514,17 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
         if switched:
             out["switched"].append(f"implement: {switched}")
         budget.add(res)
-        blocked |= blocked_ids(res.blocked) & set(res.sent_ids)   # an id it made up, or was not given, is not skipped
+        new_blocked = blocked_ids(res.blocked) & set(res.sent_ids)  # an id it made up, or was not given, is not skipped
+        blocked |= new_blocked
+        if not dry_run:
+            for reason in res.blocked:
+                for tid in blocked_ids([reason]) & new_blocked:
+                    D.add(feature, D.BLOCKING, f"the agent reported {tid} as blocked: {reason[:200]}",
+                          _rel(cfg, res.log) if res.log else "the step log", tid)
         out["steps"].append({"kind": "implement", **res.to_dict()})
+        if (not res.ok and res.error_kind == "blocked" and new_blocked and not dry_run
+                and next_chunk(parse_tasks(feature / "tasks.md"), 0, blocked)):
+            continue                                       # parked: the tasks that do not depend on it go on
         if not res.ok:
             out.update(stopped="blocked" if res.error_kind == "blocked" else "implement",
                        reason=res.error or "the chunk failed", error_kind=res.error_kind)
@@ -634,6 +655,24 @@ def _settle_clean_review(cfg: Config, feature: Path) -> None:
     L.record_round(cfg.root, scope, [], f"{review.get('run')}/{review.get('key')}")
 
 
+def _rel(cfg: Config, path: Path | str) -> str:
+    try:
+        return Path(path).resolve().relative_to(cfg.root.resolve()).as_posix()
+    except (ValueError, OSError):
+        return str(path)
+
+
+def _park_doc(cfg: Config, feature: Path, what: str, dry_run: bool) -> str:
+    """The design scope stops iterating: a `blocking` entry asks a person. Returns what to tell the reader."""
+    if dry_run:
+        return "read the report"
+    report = review_report_for(cfg, feature.name)
+    q = D.add(feature, D.BLOCKING, f"design review of {feature.name} did not settle ({what}): accept the "
+              f"remaining findings or send it back", _rel(cfg, report) if report else "the review report",
+              f"[{doc_scope(feature.name)}]")
+    return f"parked as {q.id} in {_rel(cfg, D.path_for(feature))}: read the report"
+
+
 def _revise_gate(cfg: Config, feature: Path, why: str, revisions: int, max_rounds: int,
                  dry_run: bool) -> dict:
     """Before a revise pass: the ledger decides what to send and whether the scope has run out of rounds.
@@ -648,10 +687,10 @@ def _revise_gate(cfg: Config, feature: Path, why: str, revisions: int, max_round
                       and not rr["parked"] and not rr["refused"]
                       else f"no convergence after {L.MAX_ROUNDS} review round(s)")
         return {"stop": True, "send": None,
-                "reason": f"{why}: {why_parked}; parked, read the report"}
+                "reason": f"{why}: {why_parked}; " + _park_doc(cfg, feature, why_parked, dry_run)}
     if revisions >= max_rounds:
         return {"stop": True, "send": None,
-                "reason": f"{why} after {max_rounds} revision round(s): read the report"}
+                "reason": f"{why} after {max_rounds} revision round(s): " + _park_doc(cfg, feature, why, dry_run)}
     return {"stop": False, "reason": "", "send": [f["text"] for f in rr["new"]] if rr is not None else None}
 
 
@@ -819,6 +858,8 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
                 break
         if dry_run:
             break
+    blocking = {f.name: [e.id for e in D.open_entries(f, D.BLOCKING)] for f in S.features_with_spec(cfg)}
+    out["blocking"] = {n: q for n, q in blocking.items() if q}       # a decision a person owes: go does not exit 0
     out["spent"] = round(meter.spent, 3)
     out["spent_unit"] = meter.unit
     if meter.other:

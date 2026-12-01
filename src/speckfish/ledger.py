@@ -155,13 +155,26 @@ def _root_id(f: dict) -> str:
     return f.get("repeat_of") or f["id"]
 
 
+def _stale_ids(entries: list[dict], scope: str) -> set[str]:
+    """Findings registered before a person last reset the scope: they are history, not something to repeat."""
+    cut = max((i for i, e in enumerate(entries) if e.get("type") == "reset" and e.get("scope") == scope),
+              default=-1)
+    return {e["id"] for e in entries[:cut] if e.get("type") == "finding"} if cut >= 0 else set()
+
+
 def match(entries: list[dict], scope: str, text: str, known: dict[str, dict] | None = None) -> dict | None:
-    """The registered finding of this scope a new text repeats (not one already fixed), or None."""
+    """The registered finding of this scope a new text repeats (not one already fixed), or None.
+
+    What a person closed as false, intentional or irrelevant is always remembered; everything else
+    registered before the person last reset the scope is forgotten, so a retry starts clean.
+    """
     done = known if known is not None else outcomes(entries)
+    stale = _stale_ids(entries, scope)
     probe = {"text": text, "file": file_of(text), "class": class_of(text)}
     for f in findings(entries, scope):
-        if (done.get(_root_id(f)) or {}).get("outcome") == "fixed":
-            continue                                  # it came back after a fix: that is a new finding
+        out = (done.get(_root_id(f)) or {}).get("outcome")
+        if out == "fixed" or (f["id"] in stale and out not in HUMAN_CLOSED):
+            continue                                  # it came back after a fix, or after a reset: a new finding
         if same_finding(probe, f):
             return f
     return None
@@ -181,7 +194,9 @@ def record_round(root: Path, scope: str, texts: list[str], source: str = "") -> 
     with file_lock(ledger_path(root)):
         entries = read(root)
         if source:
-            prior = [e for e in entries if e.get("type") == "round" and e.get("scope") == scope
+            last_reset = max((i for i, e in enumerate(entries)
+                              if e.get("type") == "reset" and e.get("scope") == scope), default=-1)
+            prior = [e for e in entries[last_reset + 1:] if e.get("type") == "round" and e.get("scope") == scope
                      and e.get("source") == source]
             if prior:
                 ids = set(prior[-1].get("ids") or [])

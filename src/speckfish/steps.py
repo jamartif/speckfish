@@ -6,7 +6,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from . import prompts, toolchain
+from . import decisions, prompts, toolchain
 from .config import STATE_DIR, Config, find_git, norm, run_cmd, which
 from .harnesses import REGISTRY, Harness, get_harness
 from .runner import StepResult, new_run_id, run_dir_for, run_interactive, run_step
@@ -683,6 +683,9 @@ def do_skill(cfg: Config, skill: str, args: str = "", run_id: str | None = None,
     res = run_step(cfg, h, skill, prompt, cfg.root, rid, cfg.egm_path(), kind=skill,
                    stream=stream, dry_run=dry_run, artifact_name=step_name)
     res.writes = spec.get("writes", "")  # type: ignore[attr-defined]
+    if skill == "clarify" and fdir is not None and res.ok and not dry_run:
+        # the defaults clarify assumed are decisions to look at again afterwards, not reasons to stop
+        decisions.record_clarify(fdir, artifact / "questions.md", cfg.root)
     return res
 
 

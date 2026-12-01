@@ -169,7 +169,8 @@ def record_entry(folder: Path, feature: str, task: dict, state: str, before: Che
 
 
 def render_markdown(feature: str, tasks: list[dict], entries: dict[str, dict], manual: list[str],
-                    trace_report: dict | None = None, strict: bool = False) -> str:
+                    trace_report: dict | None = None, strict: bool = False,
+                    decisions: list[str] | None = None) -> str:
     """`verification.md`: the closing record, readable without opening anything else."""
     counts: dict[str, int] = {}
     for e in entries.values():
@@ -198,6 +199,8 @@ def render_markdown(feature: str, tasks: list[dict], entries: dict[str, dict], m
     lines += ["", "## Not verified", "",
               "No check (not-run): " + (", ".join(notrun) or "none"),
               "Marked [MANUAL] (for a person): " + (", ".join(manual) or "none")]
+    if decisions:
+        lines += ["", "## Open decisions (decision-queue.md)", "", *[f"- {d}" for d in decisions]]
     if trace_report is not None:
         from .trace import render_lines
         lines += ["", "## Traceability (report only)", "", *render_lines(trace_report)]

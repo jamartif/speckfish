@@ -71,6 +71,7 @@ FRIENDLY = {
     "implement": "Write the code, task by task (asks first)",
     "verify": "Run each ticked task's check and write the closing record",
     "findings": "Review findings ledger: list, noise statistics, close one",
+    "decide": "Close an entry of the decision queue (Qn --approve | --reject)",
     "risk": "Risk tier of what changed (0 docs, 1 code, 2 sensitive)",
     "converge": "Add the work the code still lacks to tasks.md",
     "drift": "Does the code still match the design?",

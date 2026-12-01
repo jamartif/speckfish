@@ -378,6 +378,21 @@ Every blocker a design review reports is recorded in `.speckfish/ledger.jsonl` (
 - **Unanchored blockers** (no `file:line`, or no failure scenario) are marked in the output of `review` and `findings`. This only informs: the exit code of `review` is unchanged.
 - `speckfish findings [--feature X] [--stats]` lists them and measures the noise (repeats, false findings, rounds per scope).
 
+### Park, do not block: the decision queue
+
+`specs/<feature>/decision-queue.md` holds what needs a person, one line per entry (ids `Q1`, `Q2`... are never renumbered or reused):
+
+```markdown
+- [blocking] Q3 — <what has to be decided>, <evidence (path)>, <task or scope>
+- [review-after] Q4 — <assumption taken>, <where it is recorded>, <task or scope>
+```
+
+- **`blocking`**: a design review that did not settle in 3 rounds, a task the agent reported as `BLOCKED:` and (with `implement --review-chunks`) a chunk of risk tier 2. Its tasks are parked: the implement loop skips them and carries on with the independent ones. A parked task is not sent again until the entry is closed.
+- **`review-after`**: the defaults `clarify` assumed (its `questions.md`) and checks that were `vacuous`. They stop nothing; they show up in `status`, `report` and `verification.md`.
+- Only a person closes an entry: `speckfish decide Q3 --approve|--reject ["note"] [--feature X]` rewrites the line as `[approved]` or `[rejected]` with the note and the date. `--approve` on a design that did not settle accepts the remaining findings; `--reject` gives it three fresh rounds and unticks the entry's ticked tasks so they are redone.
+- An agent step that edits, creates or deletes a `decision-queue.md` fails and the file is put back (the files are compared before and after the step).
+- `speckfish verify` and `speckfish go` exit `1` while a `blocking` entry is open (`review-after` never changes an exit code).
+
 ### Step by step
 
 ```bash
@@ -495,6 +510,7 @@ Global flags accepted by every command (before or after the subcommand):
 |---|---|---|
 | `implement` | `--feature` · `--yes` · `--verify` · `--strict` | writes code and tests (one feature, gated on purpose); with `--verify` runs each task's `check:` and unticks the ones that fail |
 | `verify` | `--feature` · `--strict` | runs the `check:` of every ticked task, writes `verification.md` + `verify.json` (exit 0 clean, 1 failing, 2 no `tasks.md`) |
+| `decide <Qn>` | `--approve` · `--reject` · `[note]` · `--feature` | closes an entry of the decision queue with your decision, note and the date |
 | `findings` | `--feature` · `--stats` · `outcome <id> <outcome>` | the findings ledger: list, noise statistics, close a finding as `fixed`, `false`, `intentional` or `irrelevant` |
 | `risk` | `--base REF` · `--json` | risk tier (0 docs, 1 code, 2 sensitive) of the change, with the paths that raise it; deterministic, no agent |
 

@@ -620,6 +620,14 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--feature", default=None, help="only this feature's findings: number or name")
     sp.add_argument("--stats", action="store_true", help="repeats, false findings and rounds per scope instead of the list")
 
+    sp = sub.add_parser("decide", help="close an entry of a feature's decision queue (only a person does)")
+    sp.add_argument("qid", help="the entry to close: Q3")
+    sp.add_argument("note", nargs="?", default="", help="why (kept in the file with the date)")
+    mode = sp.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--approve", action="store_true", help="accept it: what was parked goes on")
+    mode.add_argument("--reject", action="store_true", help="refuse it: its ticked tasks are unticked so they are redone")
+    sp.add_argument("--feature", default=None, help="number, name or path (default: the one that has that entry)")
+
     sub.add_parser("status", help="where every feature stands, what is next and what it cost")
 
     sp = sub.add_parser("config", help="show or change the project defaults")
@@ -971,26 +979,36 @@ def cmd_verify(run: Run) -> int:
             after = V.run_check(t["check"], cfg.root, cfg.verify_timeout)
             V.write_log(folder, t["id"], "after", after)
         entries[t["id"]] = V.entry(t, V.classify(t.get("check"), None, after), None, after, folder)
+    from . import decisions as D
     report = T.trace(feat, tasks)
     manual = [t["id"] for t in tasks if t.get("manual")]
-    V.write_entries(folder, feat.name, entries, {"strict": bool(args.strict), "manual": manual, "trace": report})
-    md = V.write_markdown(folder, V.render_markdown(feat.name, ticked, entries, manual, report, args.strict))
+    queue = D.open_entries(feat)
+    blocking = [e for e in queue if e.tag == D.BLOCKING]
+    V.write_entries(folder, feat.name, entries, {"strict": bool(args.strict), "manual": manual, "trace": report,
+                                                  "decisions": [e.to_dict() for e in queue]})
+    md = V.write_markdown(folder, V.render_markdown(feat.name, ticked, entries, manual, report, args.strict,
+                                                    decisions=D.render_open(feat)))
     counts: dict[str, int] = {}
     for e in entries.values():
         counts[e["state"]] = counts.get(e["state"], 0) + 1
     bad = [i for i, e in entries.items()
            if e["state"] == V.FAILING or (args.strict and e["state"] == V.VACUOUS)]
-    out = {"run_id": rid, "feature": feat.name, "ok": not bad, "counts": counts, "failing": bad,
-           "manual": manual, "trace": report, "record": norm(md)}
+    out = {"run_id": rid, "feature": feat.name, "ok": not bad and not blocking, "counts": counts, "failing": bad,
+           "manual": manual, "trace": report, "record": norm(md),
+           "decisions": [e.to_dict() for e in queue], "blocking": [e.id for e in blocking]}
     lines = [f"{feat.name}: " + (", ".join(f"{n} {k}" for k, n in sorted(counts.items())) or "no ticked task")]
     if bad:
         lines.append(f"  failing: {', '.join(bad)}")
     if manual:
         lines.append(f"  [MANUAL] left for you: {', '.join(manual)}")
+    if blocking:
+        lines.append(f"  blocking decision(s) open: {', '.join(e.id for e in blocking)} "
+                     f"(`speckfish decide Qn --approve|--reject`)")
+    lines += ["  " + ln for ln in D.render_open(feat)]
     lines += ["  " + ln for ln in T.render_lines(report)]
     lines.append(f"  record: {norm(md)}")
     run.emit(out, "\n".join(lines))
-    return EXIT_OK if not bad else EXIT_BLOCKERS
+    return EXIT_OK if out["ok"] else EXIT_BLOCKERS
 
 
 def cmd_findings(run: Run) -> int:
@@ -1023,6 +1041,42 @@ def cmd_findings(run: Run) -> int:
     lines = [f"{r['id']:<5} {r['scope']:<22} r{r['round']}  {r['state']:<14} "
              f"{'' if r.get('anchored') else '[unanchored] '}{r['text'][:110]}" for r in rows]
     run.emit({"findings": rows}, "\n".join(lines) or "(no findings recorded yet)")
+    return EXIT_OK
+
+
+def cmd_decide(run: Run) -> int:
+    """Record a person's decision on an open entry of the decision queue."""
+    import re
+
+    from . import decisions as D
+    from . import ledger as L
+    from .workspace import parse_tasks, set_task_marks
+    args, cfg = run.args, run.cfg
+    feat = S.find_feature(cfg, args.feature) if args.feature else None
+    if feat is None:
+        feat = S.current_feature(cfg)
+    found = D.find_open(cfg.root, feat, args.qid)
+    if found is None:
+        msg = f"no open entry {args.qid.upper()} in any decision-queue.md"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return EXIT_ERROR
+    feat, entry = found
+    closed = D.decide(feat, args.qid, bool(args.approve), args.note)
+    if closed is None:
+        msg = f"could not close {args.qid.upper()}"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return EXIT_ERROR
+    scope = re.search(r"\[([^\]\s]+/[^\]\s]+)\]", entry.scope)
+    if scope:                                   # a scope that did not converge: start its rounds again
+        L.settle_scope(cfg.root, scope.group(1), "intentional" if args.approve else None)
+    unticked: list[str] = []
+    tasks_md = feat / "tasks.md"
+    if args.reject and entry.tasks and tasks_md.exists():
+        done = {t["id"].upper() for t in parse_tasks(tasks_md) if t["done"]}
+        unticked = set_task_marks(tasks_md, {t: False for t in entry.tasks if t in done})
+    verb = "approved" if args.approve else "rejected"
+    run.emit({"id": entry.id, "feature": feat.name, "decision": verb, "unticked": unticked},
+             f"{feat.name} {entry.id} {verb}" + (f"; unticked {', '.join(unticked)} so they are redone" if unticked else ""))
     return EXIT_OK
 
 
@@ -1215,8 +1269,11 @@ def cmd_report(run: Run) -> int:
     main_reports = [m for m in mds if "consolidated" in m.name.lower()]
     chosen = (main_reports or mds)[0]
     text = chosen.read_text(encoding="utf-8", errors="replace")
+    from . import decisions as D
+    queue = [(f.name, e) for f in S.features_with_spec(cfg) for e in D.open_entries(f)]
     if run.as_json:
-        emit({"run_id": target.name, "report": norm(chosen), "text": text}, True, "")
+        emit({"run_id": target.name, "report": norm(chosen), "text": text,
+              "decisions": [{"feature": n, **e.to_dict()} for n, e in queue]}, True, "")
         return EXIT_OK
     body = text.splitlines()
     shown = body if args.full else body[: args.lines]
@@ -1224,6 +1281,10 @@ def cmd_report(run: Run) -> int:
     if not args.full and len(body) > len(shown):
         print(f"\n… {len(body) - len(shown)} more line(s): {_rel(norm(chosen), run.root)}")
         print("  use `speckfish report --full` to print everything")
+    if queue:
+        print("\nOpen decisions (`speckfish decide Qn --approve|--reject`):")
+        for name, e in queue:
+            print(f"  {name} {e.id} [{e.tag}] {e.text}")
     return EXIT_OK
 
 
@@ -1283,6 +1344,9 @@ def flow_summary(out: dict) -> str:
                 lines += _said("reconcile said", failed[-1].get("reconcile_message"))
         elif feat.get("reason"):
             lines.append(f"  {feat['reason']}")
+    if out.get("blocking"):
+        lines.append("blocking decision(s) open: " + ", ".join(f"{f} {' '.join(q)}" for f, q in out["blocking"].items())
+                     + "  (`speckfish decide Qn --approve|--reject`)")
     if out.get("spent"):
         cap = f" of {out['budget']:g}" if out.get("budget") else ""
         lines.append(f"spent {out['spent']}{cap}")
@@ -1292,9 +1356,9 @@ def flow_summary(out: dict) -> str:
 
 
 def flow_exit_code(out: dict) -> int:
-    """0 clean · 1 blockers left after the rounds · 2 a step failed · 3 quota/auth/budget/blocked."""
+    """0 clean · 1 blockers left after the rounds (or a blocking decision open) · 2 a step failed · 3 quota/auth/budget/blocked."""
     if out.get("ok"):
-        return EXIT_OK
+        return EXIT_BLOCKERS if out.get("blocking") else EXIT_OK
     feats = list((out.get("features") or {}).values())
     if any(f.get("error_kind") in ("quota", "auth", "blocked") or f.get("stopped") in ("budget", "blocked")
            for f in feats):
@@ -1434,6 +1498,8 @@ def status_summary(rows: list[dict], spent: dict[str, float]) -> str:
         lines.append(f"{r['name']:<34} [{arts}]  tasks {tasks:<7} review: {review}")
         if r.get("tasks_manual"):
             lines.append(f"  yours to do (marked [MANUAL]): {', '.join(r['tasks_manual'])}")
+        for d in r.get("decisions") or []:
+            lines.append(f"  open {d['id']} [{d['kind']}] {d['text'][:110]}")
         nxt = r["next"]
         lines.append(f"  next: {nxt['why']}" + (f"  ->  {nxt['command']}" if nxt["command"] else ""))
     if spent:
@@ -1484,7 +1550,7 @@ HANDLERS = {
     "features": cmd_features, "config": cmd_config, "runs": cmd_runs, "report": cmd_report,
     "show": cmd_show, "brainstorm": cmd_explore, "draft": cmd_explore,
     **{name: cmd_skill for name in SKILL_SPECS},
-    "implement": cmd_implement, "verify": cmd_verify, "risk": cmd_risk, "findings": cmd_findings,
+    "implement": cmd_implement, "verify": cmd_verify, "risk": cmd_risk, "findings": cmd_findings, "decide": cmd_decide,
 }
 
 
