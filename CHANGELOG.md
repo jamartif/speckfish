@@ -3,7 +3,7 @@
 Every release is published with the wheel, the source distribution and `SHA256SUMS.txt` on
 <https://github.com/jamartif/speckfish/releases>.
 
-## Unreleased
+## v0.4.4 — 2026-12-01
 
 From a fourth review, of 0.4.3's own fixes:
 
