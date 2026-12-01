@@ -182,12 +182,12 @@ def render_markdown(feature: str, tasks: list[dict], entries: dict[str, dict], m
         lines.append(f"| {state} | {counts.get(state, 0)} |")
     lines += ["", "## Tasks", "", "| Task | State | Check | Log |", "|---|---|---|---|"]
     for t in tasks:
-        e = entries.get(t["id"])
-        if not e:
+        found = entries.get(t["id"])
+        if not found:
             continue
-        log = (e.get("after") or {}).get("log", "")
-        check = f"`{e['check']}`" if e.get("check") else ""
-        lines.append(f"| {t['id']} | {e['state']} | {check} | {log} |")
+        log = (found.get("after") or {}).get("log", "")
+        check = f"`{found['check']}`" if found.get("check") else ""
+        lines.append(f"| {t['id']} | {found['state']} | {check} | {log} |")
     bad = [t["id"] for t in tasks if entries.get(t["id"], {}).get("state") == FAILING]
     vac = [t["id"] for t in tasks if entries.get(t["id"], {}).get("state") == VACUOUS]
     notrun = [t["id"] for t in tasks if entries.get(t["id"], {}).get("state") == NOT_RUN]
