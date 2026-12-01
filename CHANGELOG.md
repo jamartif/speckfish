@@ -15,6 +15,7 @@ Done means evidence (PLAN.md, phase 4): speckfish runs the checks itself instead
 Converging review, computed risk and a decision queue (PLAN.md, phase 5).
 
 - **`speckfish risk [--base REF] [--json]`** and `risk.py`: the change decides its tier, never the agent. 0 docs only, 1 code, 2 auth/sessions/passwords, payments, migrations, CI, secrets and `.env`, deployment. Paths are matched as whole words (`author.py` is not auth), tests are tier 1, and added lines count too (password hashing, session cookies, token signing, a secret assigned in a generic file). `config risk_paths` only adds tier-2 patterns.
+- **Findings ledger** (`.speckfish/ledger.jsonl`, `ledger.py`): the blockers of each design review are recorded per scope. Three rounds at most; the next is refused and the scope is parked. A finding that repeats an earlier one (same file and 50 % of the words, or same class and 20 %) is not sent to the fixing agent again, and a finding that disappears is closed as `fixed`. `speckfish findings [--feature X] [--stats]` lists them and measures the noise; `speckfish findings outcome <id> <fixed|false|intentional|irrelevant>` closes one (a finding closed as `false`, `intentional` or `irrelevant` stops counting as a blocker). `review` reports unanchored blockers (no `file:line` or failure scenario) without changing its exit code.
 
 ## v0.4.4 — 2026-12-01
 

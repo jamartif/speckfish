@@ -368,6 +368,16 @@ speckfish runs these itself (no agent), from the project root, and classifies ea
 
 The tier comes from the changed paths and from the added lines, so password hashing, session cookies, token signing or a secret assigned in `src/app.py` are tier 2 too. Names are matched as whole words (`auth_service.py` is auth, `author.py` is not) and test files are tier 1. Nothing the prompt or the agent says can lower a tier; `config risk_paths="src/legacy/*,ledger/"` (comma list) can only add tier-2 patterns.
 
+### A review that converges: the findings ledger
+
+Every blocker a design review reports is recorded in `.speckfish/ledger.jsonl` (append-only). Per scope (`<feature>/doc` for `revise`, `<feature>/<chunk>` for chunk reviews):
+
+- **At most 3 review rounds.** The next one is refused and the scope is parked instead of iterating again. It replaces the loose counter `advance` used (`--max-rounds` still caps it lower).
+- **No repeats.** A finding is the same as a registered one when it names the same file and shares at least 50 % of its words (Jaccard), or is of the same class and shares at least 20 %. A repeat is not sent to the agent that fixes again; if every blocker of a round is a repeat, nothing is sent and the scope stops.
+- **Outcomes.** A finding that is gone in the next round is closed as `fixed` by itself. You can close others: `speckfish findings outcome F3 false|intentional|irrelevant|fixed`; a finding closed that way is not a blocker any more when it comes back.
+- **Unanchored blockers** (no `file:line`, or no failure scenario) are marked in the output of `review` and `findings`. This only informs: the exit code of `review` is unchanged.
+- `speckfish findings [--feature X] [--stats]` lists them and measures the noise (repeats, false findings, rounds per scope).
+
 ### Step by step
 
 ```bash
@@ -485,6 +495,7 @@ Global flags accepted by every command (before or after the subcommand):
 |---|---|---|
 | `implement` | `--feature` · `--yes` · `--verify` · `--strict` | writes code and tests (one feature, gated on purpose); with `--verify` runs each task's `check:` and unticks the ones that fail |
 | `verify` | `--feature` · `--strict` | runs the `check:` of every ticked task, writes `verification.md` + `verify.json` (exit 0 clean, 1 failing, 2 no `tasks.md`) |
+| `findings` | `--feature` · `--stats` · `outcome <id> <outcome>` | the findings ledger: list, noise statistics, close a finding as `fixed`, `false`, `intentional` or `irrelevant` |
 | `risk` | `--base REF` · `--json` | risk tier (0 docs, 1 code, 2 sensitive) of the change, with the paths that raise it; deterministic, no agent |
 
 ### A complete worked example

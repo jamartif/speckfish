@@ -615,6 +615,11 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("risk", help="risk tier (0 docs, 1 code, 2 sensitive) of what changed, decided by the diff")
     sp.add_argument("--base", default=None, help="compare with this git ref (default: HEAD, so the uncommitted work)")
 
+    sp = sub.add_parser("findings", help="the findings ledger: list, noise statistics, close one (`findings outcome <id> <fixed|false|intentional|irrelevant>`)")
+    sp.add_argument("args", nargs="*", help="`outcome <id> <outcome>` to close a finding (default: list them)")
+    sp.add_argument("--feature", default=None, help="only this feature's findings: number or name")
+    sp.add_argument("--stats", action="store_true", help="repeats, false findings and rounds per scope instead of the list")
+
     sub.add_parser("status", help="where every feature stands, what is next and what it cost")
 
     sp = sub.add_parser("config", help="show or change the project defaults")
@@ -847,12 +852,18 @@ def cmd_review(run: Run) -> int:
         run.emit(ana.to_dict(), summarize(ana.to_dict(), run.root))
         if not ana.ok:
             return EXIT_ERROR
-        return run.finish(S.do_review(cfg, str(doc), args.run_id, run.harness(), args.profile,
-                                      args.stage, run.stream, args.dry_run, args.target_file,
-                                      interactive=getattr(args, "interactive", False)))
-    return run.finish(S.do_review(cfg, args.target, args.run_id, run.harness(), args.profile,
-                                  args.stage, run.stream, args.dry_run, args.target_file,
-                                  interactive=getattr(args, "interactive", False)))
+        res = S.do_review(cfg, str(doc), args.run_id, run.harness(), args.profile,
+                          args.stage, run.stream, args.dry_run, args.target_file,
+                          interactive=getattr(args, "interactive", False))
+        code = run.finish(res)
+        _note_unanchored(run, res)
+        return code
+    res = S.do_review(cfg, args.target, args.run_id, run.harness(), args.profile,
+                      args.stage, run.stream, args.dry_run, args.target_file,
+                      interactive=getattr(args, "interactive", False))
+    code = run.finish(res)
+    _note_unanchored(run, res)
+    return code
 
 
 def cmd_drift(run: Run) -> int:
@@ -980,6 +991,49 @@ def cmd_verify(run: Run) -> int:
     lines.append(f"  record: {norm(md)}")
     run.emit(out, "\n".join(lines))
     return EXIT_OK if not bad else EXIT_BLOCKERS
+
+
+def cmd_findings(run: Run) -> int:
+    """List the ledger of review findings, measure its noise, or let a person close a finding."""
+    from . import ledger as L
+    args, cfg = run.args, run.cfg
+    if args.args:
+        if len(args.args) != 3 or args.args[0] != "outcome":
+            msg = "usage: speckfish findings outcome <id> <fixed|false|intentional|irrelevant>"
+            run.emit({"error": msg}, f"ERROR: {msg}")
+            return EXIT_ENV
+        err = L.set_outcome(cfg.root, args.args[1], args.args[2].lower())
+        if err:
+            run.emit({"error": err}, f"ERROR: {err}")
+            return EXIT_ENV
+        run.emit({"id": args.args[1].upper(), "outcome": args.args[2].lower()},
+                 f"{args.args[1].upper()} closed as {args.args[2].lower()}")
+        return EXIT_OK
+    feature = S.find_feature(cfg, args.feature).name if args.feature else None
+    if args.stats:
+        st = L.stats(cfg.root, feature)
+        lines = [f"findings: {st['findings']}  repeats: {st['repeats']}  unanchored: {st['unanchored']}",
+                 "outcomes: " + (", ".join(f"{k} {v}" for k, v in sorted(st["outcomes"].items())) or "none")]
+        if st["false_rate"] is not None:
+            lines.append(f"false findings: {st['false_rate']:.0%} of the ones a person judged")
+        lines += [f"rounds {scope}: {n}" for scope, n in sorted(st["rounds"].items())]
+        run.emit(st, "\n".join(lines))
+        return EXIT_OK
+    rows = L.view(cfg.root, feature)
+    lines = [f"{r['id']:<5} {r['scope']:<22} r{r['round']}  {r['state']:<14} "
+             f"{'' if r.get('anchored') else '[unanchored] '}{r['text'][:110]}" for r in rows]
+    run.emit({"findings": rows}, "\n".join(lines) or "(no findings recorded yet)")
+    return EXIT_OK
+
+
+def _note_unanchored(run: Run, res) -> None:
+    """Report only: blockers with no `file:line` or no failure scenario. It never changes the exit code."""
+    from . import ledger as L
+    texts = list(getattr(res, "blockers", None) or [])
+    loose = [t for t in texts if not L.is_anchored(t)]
+    if loose and not run.as_json:
+        print(f"note: {len(loose)} of {len(texts)} blocker(s) are unanchored (no file:line or no failure "
+              f"scenario): they may be worth a second look", file=sys.stderr)
 
 
 def cmd_risk(run: Run) -> int:
@@ -1430,7 +1484,7 @@ HANDLERS = {
     "features": cmd_features, "config": cmd_config, "runs": cmd_runs, "report": cmd_report,
     "show": cmd_show, "brainstorm": cmd_explore, "draft": cmd_explore,
     **{name: cmd_skill for name in SKILL_SPECS},
-    "implement": cmd_implement, "verify": cmd_verify, "risk": cmd_risk,
+    "implement": cmd_implement, "verify": cmd_verify, "risk": cmd_risk, "findings": cmd_findings,
 }
 
 
