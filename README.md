@@ -393,6 +393,16 @@ Every blocker a design review reports is recorded in `.speckfish/ledger.jsonl` (
 - An agent step that edits, creates or deletes a `decision-queue.md` fails and the file is put back (the files are compared before and after the step).
 - `speckfish verify` and `speckfish go` exit `1` while a `blocking` entry is open (`review-after` never changes an exit code).
 
+### A fresh-context review of each chunk: `implement --review-chunks`
+
+Off by default (with it off, `implement` behaves exactly as before). With it (also `go --implement --review-chunks` and `next`), each chunk is classified by what it changed (see Risk above) and then:
+
+- **Tier 0** (docs only): no review.
+- **Tier 1**: one EGM review with a clean context. The diff of the chunk is written to the run (`artifacts/chunks-<feature>/chunk-<n>.diff`, never pasted into the prompt) and reviewed against `spec.md` and the chunk's tasks and checks. The reviewer is asked for what is **missing**, what is **extra** (behaviour no requirement or task asked for is always a finding) and what was **misunderstood**, plus code quality; its brief never says what to leave out or why the code is the way it is.
+- **Tier 2**: the same review, and a `blocking` entry in the decision queue that parks the chunk's tasks until you `decide`.
+
+The blockers go to the findings ledger. If there are any, a fix pass gets only the ones not sent before and the next review covers only the new diff (`chunk-<n>-r2.diff`). After the third round without convergence the chunk is parked as a `blocking` entry. A review that cannot run (quota, error) is noted as a `review-after` entry and does not fail the chunk. The fix pass is not followed by a new `--verify` run: run `speckfish verify` after it.
+
 ### Step by step
 
 ```bash
@@ -508,7 +518,7 @@ Global flags accepted by every command (before or after the subcommand):
 
 | Command | Options | What it does |
 |---|---|---|
-| `implement` | `--feature` · `--yes` · `--verify` · `--strict` | writes code and tests (one feature, gated on purpose); with `--verify` runs each task's `check:` and unticks the ones that fail |
+| `implement` | `--feature` · `--yes` · `--verify` · `--strict` · `--review-chunks` | writes code and tests (one feature, gated on purpose); with `--verify` runs each task's `check:` and unticks the ones that fail; with `--review-chunks` reviews each chunk's diff by risk tier |
 | `verify` | `--feature` · `--strict` | runs the `check:` of every ticked task, writes `verification.md` + `verify.json` (exit 0 clean, 1 failing, 2 no `tasks.md`) |
 | `decide <Qn>` | `--approve` · `--reject` · `[note]` · `--feature` | closes an entry of the decision queue with your decision, note and the date |
 | `findings` | `--feature` · `--stats` · `outcome <id> <outcome>` | the findings ledger: list, noise statistics, close a finding as `fixed`, `false`, `intentional` or `irrelevant` |

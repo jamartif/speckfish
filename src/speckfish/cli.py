@@ -545,6 +545,11 @@ def build_parser() -> argparse.ArgumentParser:
         sp.add_argument("--strict", action="store_true",
                         help="with --verify, a check that already passed before the work also fails (implies --verify)")
 
+    def add_review_chunks_option(sp) -> None:
+        sp.add_argument("--review-chunks", action="store_true",
+                        help="after each chunk, review its diff with a fresh context (risk tier 0: none, "
+                             "1: one review, 2: review and a blocking decision); off by default")
+
     # one subcommand per remaining Spec Kit skill (constitution, tasks, analyze, checklist, ...)
     for skill, spec in SKILL_SPECS.items():
         sp = sub.add_parser(skill, help=f"{spec['skill']} → writes {spec['writes']}")
@@ -564,6 +569,7 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--budget", type=float, default=None,
                             help="stop before a chunk once this much was spent (usd or credits)")
             add_verify_options(sp)
+            add_review_chunks_option(sp)
 
     def add_flow_options(sp, implement: bool = True) -> None:
         sp.add_argument("--max-rounds", type=int, default=2,
@@ -579,6 +585,7 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--chunk", type=_non_negative, default=CHUNK_DEFAULT,
                             help="tasks per implement call (default: 5; 0 = all in one call)")
             add_verify_options(sp)
+            add_review_chunks_option(sp)
 
     sp = sub.add_parser("go", help="idea -> specs -> plans -> tasks -> reviewed design (-> code), resumable")
     sp.add_argument("description", nargs="?", default="",
@@ -1590,6 +1597,8 @@ def main(argv: list[str] | None = None) -> int:
             cfg.verify = True                  # `implement --strict` means `--verify` with the strict reading
     if getattr(args, "verify", False):
         cfg.verify = True
+    if getattr(args, "review_chunks", False):
+        cfg.review_chunks = True
     from . import prompts as _prompts
     _prompts.ALLOW_OUTSIDE_ROOT = bool(getattr(args, "allow_outside_root", False))
     if not getattr(args, "fallback", None) and cfg.fallback:

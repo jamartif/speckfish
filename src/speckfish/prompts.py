@@ -140,6 +140,57 @@ def explore_prompt(kind: str, material: str, artifact_dir: Path) -> str:
     return "\n\n".join(parts)
 
 
+# --- the fresh-context review of one chunk of code (implement --review-chunks, PLAN.md 5.4) ---
+
+def chunk_brief(spec: Path, diff: Path, tasks: list[dict]) -> str:
+    """The reviewer's brief. It states what was asked and what to report; it never says what to leave out
+    and never explains why the code is the way it is: a reviewer told what not to look at stops looking."""
+    listing = "\n".join(
+        f"- {t['id']} {t['text']}".rstrip() + (f"\n  check: `{t['check']}`" if t.get("check") and "check:" not in t["text"] else "")
+        for t in tasks)
+    return (
+        f"# Review brief\n\n"
+        f"Review the change in {norm(diff)} (a unified diff) against the requirements in {norm(spec)} "
+        f"and the tasks below.\n\n"
+        f"## Tasks of this change\n\n{listing}\n\n"
+        f"## Report\n\n"
+        f"Spec compliance:\n"
+        f"1. Missing: a requirement or task of the list that the diff does not implement.\n"
+        f"2. Extra: behaviour, option, file or dependency in the diff that no requirement or task asked "
+        f"for. Every instance is a finding, however small or sensible it looks.\n"
+        f"3. Misunderstood: code that implements a requirement in a different way than it states.\n\n"
+        f"Code quality: defects, unhandled errors, security problems, missing or weak tests.\n\n"
+        f"For each finding give the file and line, what goes wrong and in which situation, and its "
+        f"severity (Blocker, Major or Nit).\n")
+
+
+def chunk_review_prompt(harness: str, slash: bool, diff: Path, spec: Path, brief: Path, artifact_dir: Path,
+                        egm_root: Path) -> str:
+    """EGM review of a diff file with clean context: the diff is the target, spec and brief are context."""
+    context = f"Extra Goldfish context (requirements and brief): {norm(spec)}, {norm(brief)}."
+    if slash:
+        head = [f"/egm:egm-review {norm(diff)} Step=uninterrupted.", NO_QUESTIONS + " " + context]
+    else:
+        docs = {"copilot": "docs/copilot.md", "codex": "docs/codex.md"}.get(harness, "docs/claude.md")
+        head = [f"EGM package root: {norm(egm_root)}",
+                f"Read that package's {docs} and run egm-review on {norm(diff)} with Step=uninterrupted.",
+                NO_QUESTIONS + " " + context]
+    head.append(f"EGM artifact directory: {norm(artifact_dir)}")
+    return "\n\n".join(head)
+
+
+def chunk_fix_prompt(tasks: list[dict], findings: list[str], diff: Path) -> str:
+    listing = "\n".join(f"- {t['id']} {t['text']}".rstrip() for t in tasks)
+    items = "\n".join(f"- {f}" for f in findings)
+    return (
+        f"A review of the code written for these tasks reported the findings below.\n\n"
+        f"Tasks:\n{listing}\n\nFindings:\n{items}\n\n"
+        f"The reviewed change is in {norm(diff)}. Fix exactly these findings with the smallest change that "
+        f"resolves each one, then run the build and the tests. Leave the checkboxes of tasks.md as they are, "
+        f"and never delete, skip or weaken a test to make it pass. {NO_QUESTIONS}\n\n"
+        f"Finish with one line per finding: what you changed, or why it needs a person.")
+
+
 # --- structured output schemas (claude --json-schema) ---
 
 REVIEW_SCHEMA = {

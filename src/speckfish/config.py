@@ -116,6 +116,7 @@ class Config:
     verify: bool = False          # implement runs each task's `check:` itself and unticks the ones that fail
     verify_timeout: int = 300     # seconds one `check:` command may run before it counts as failing
     verify_strict: bool = field(default=False, repr=False)          # runtime only (`--strict`): vacuous checks fail
+    review_chunks: bool = field(default=False, repr=False)          # runtime only (`--review-chunks`): review each chunk
     fullscreen: bool = True       # the console takes the whole terminal (alternate screen)
     skip_tools: str = ""          # comma list of detected tools to leave out of the check (a false positive)
     risk_paths: str = ""          # comma list of extra path patterns that make a change risk tier 2 (never lowers one)
@@ -189,6 +190,7 @@ class Config:
         data.pop("unsafe", None)                 # consent lives in ~/.speckfish, not in a file that gets cloned
         data.pop("unsafe_in_repo", None)
         data.pop("verify_strict", None)
+        data.pop("review_chunks", None)
         data["schema"] = self.SCHEMA
         # never write a default back: a stored default would outlive a better one in a later build
         if data.get("timeouts") == DEFAULTS["timeouts"]:

@@ -15,6 +15,7 @@ from pathlib import Path
 from . import decisions as D
 from . import ledger as L
 from . import prompts, toolchain
+from . import risk as RK
 from . import steps as S
 from . import verify as V
 from .config import Config, find_report, norm, parse_consolidated
@@ -406,6 +407,24 @@ def _verify_chunk(cfg: Config, feature: Path, rid: str, ids: list[str], before: 
 def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
                        stream: bool = True, dry_run: bool = False,
                        skip: frozenset[str] = frozenset()) -> StepResult:
+    """Implement the next `chunk` pending tasks; with `--review-chunks`, then review what they changed."""
+    if not getattr(cfg, "review_chunks", False) or dry_run:
+        return _implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run, skip)
+    if getattr(harness, "slash_commands", False) and not cfg.egm_path():
+        raise SystemExit("--review-chunks needs EGM: run `speckfish init` or set egm_root in .speckfish/config.json")
+    base = RK.capture(cfg.root)
+    res = _implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run, skip)
+    if not res.ok or not getattr(res, "sent_ids", None):
+        return res
+    if base is None:
+        res.verdict += "  [review-chunks: not a git repository, nothing to compare]"
+        return res
+    return _review_chunk(cfg, feature, rid, harness, res, base, stream)
+
+
+def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
+                       stream: bool = True, dry_run: bool = False,
+                       skip: frozenset[str] = frozenset()) -> StepResult:
     """Implement the next `chunk` pending tasks, then make sure the ones that got done are ticked."""
     name = feature.name
     tasks = next_chunk(parse_tasks(feature / "tasks.md"), chunk, frozenset(skip) | D.parked_ids(feature))
@@ -471,6 +490,114 @@ def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int
         res.ok = False
         res.error_kind = "blocked"
         res.error = "blocked: " + "; ".join(res.blocked)[:400]
+    return res
+
+
+# ---------------- one fresh-context review per chunk (implement --review-chunks, PLAN.md 5.4) ----------------
+
+_BOOKKEEPING = {"tasks.md", D.QUEUE}         # what speckfish itself keeps up to date is not part of the change
+_MAX_DIFF = 1_500_000
+
+
+def _chunk_changes(base: RK.Baseline) -> dict | None:
+    changes = RK.diff_since(base)
+    if changes is None:
+        return None
+    return {p: c for p, c in changes.items() if Path(p).name not in _BOOKKEEPING}
+
+
+def _write_diff(path: Path, changes: dict) -> Path:
+    from .store import write_text_atomic
+    text = "".join(c["diff"] for _, c in sorted(changes.items()))
+    if len(text) > _MAX_DIFF:
+        text = text[:_MAX_DIFF] + "\n[diff truncated]\n"
+    write_text_atomic(path, text)
+    return path
+
+
+def _chunk_number(folder: Path) -> int:
+    used = [int(m.group(1)) for p in folder.glob("chunk-*.diff") if (m := re.fullmatch(r"chunk-(\d+)\.diff", p.name))]
+    return max(used, default=0) + 1
+
+
+def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult, base: RK.Baseline,
+                  stream: bool) -> StepResult:
+    """Classify what the chunk changed (5.1) and review it as that tier says; the findings go to the ledger.
+
+    Tier 0: nothing. Tier 1: one review, and a fix pass with only the findings not seen before, up to the
+    ledger's three rounds (from round 2 only the new diff is reviewed). Tier 2: the same, and a `blocking`
+    entry that parks the chunk's tasks for a person.
+    """
+    name = feature.name
+    changes = _chunk_changes(base)
+    if changes is None:
+        res.verdict += "  [review-chunks: could not read the change]"
+        return res
+    risk = RK.classify_diff(changes, RK.extra_patterns(cfg))
+    if risk.tier == RK.DOC:
+        res.verdict += "  [risk 0: docs only, not reviewed]"
+        return res
+    ids = [i.upper() for i in res.sent_ids]
+    tasks = [t for t in parse_tasks(feature / "tasks.md") if t["id"].upper() in ids]
+    folder = cfg.runs_dir / rid / "artifacts" / f"chunks-{name}"
+    folder.mkdir(parents=True, exist_ok=True)
+    n = _chunk_number(folder)
+    scope = f"{name}/chunk-{n}"
+    where = f"{' '.join(ids)} [{scope}]"
+    notes = [f"risk {risk.tier}"]
+    egm = cfg.egm_path()
+    spent = float(res.cost or 0)
+
+    def park(why: str, evidence: Path) -> None:
+        q = D.add(feature, D.BLOCKING, f"the chunk {' '.join(ids)} needs a decision: {why}", _rel(cfg, evidence), where)
+        notes.append(f"parked as {q.id}")
+
+    first_diff = _write_diff(folder / f"chunk-{n}.diff", changes)
+    if risk.tier == RK.SENSITIVE:
+        why = "; ".join(f"{r['path']}: {r['why']}" for r in risk.reasons[:3])
+        park(f"sensitive change (risk tier 2: {why})", first_diff)
+    current, round_no, diff_path = changes, 1, first_diff
+    while True:
+        if round_no > 1:
+            diff_path = _write_diff(folder / f"chunk-{n}-r{round_no}.diff", current)
+        brief = folder / f"chunk-{n}-r{round_no}.brief.md" if round_no > 1 else folder / f"chunk-{n}.brief.md"
+        from .store import write_text_atomic
+        write_text_atomic(brief, prompts.chunk_brief(feature / "spec.md", diff_path, tasks))
+        label = unique_label(cfg, rid, f"chunk-review-{name}-{n}-{round_no}")
+        prompt = S.with_language(prompts.chunk_review_prompt(
+            harness.name, bool(getattr(harness, "slash_commands", False)), diff_path, feature / "spec.md", brief,
+            cfg.runs_dir / rid / "artifacts" / label, egm or cfg.root), cfg)
+        rev = run_step(cfg, harness, label, prompt, cfg.root, rid, egm, kind="review",
+                       schema=prompts.SCHEMAS["review"], stream=stream)
+        spent += float(rev.cost or 0)
+        if not rev.ok:
+            D.add(feature, D.REVIEW_AFTER, f"the review of the chunk {' '.join(ids)} did not run: "
+                  f"{(rev.error or 'failed')[:120]}", _rel(cfg, rev.log) if rev.log else diff_path.name, where)
+            notes.append("review failed")
+            break
+        blockers = list(rev.blockers or [])
+        rr = L.record_round(cfg.root, scope, blockers, f"{rid}/{label}")
+        notes.append(f"round {round_no}: {len(blockers)} blocker(s)")
+        if rr["open"] == 0:
+            notes.append("converged")
+            break
+        if rr["refused"] or rr["parked"] or not rr["new"]:
+            park("the review did not converge" if rr["parked"] or rr["refused"]
+                 else "every blocker repeats one already sent", diff_path)
+            break
+        before_fix = RK.capture(cfg.root)
+        fix = run_step(cfg, harness, unique_label(cfg, rid, f"fix-{name}-{n}"),
+                       S.with_language(prompts.chunk_fix_prompt(tasks, [f["text"] for f in rr["new"]], diff_path), cfg),
+                       cfg.root, rid, egm, kind="fix", stream=stream)
+        spent += float(fix.cost or 0)
+        current = _chunk_changes(before_fix) if before_fix is not None else None
+        if not fix.ok or not current:
+            park("the fix pass failed" if not fix.ok else "the fix pass changed nothing", diff_path)
+            break
+        round_no += 1
+    if spent:
+        res.cost = spent
+    res.verdict += f"  [{'; '.join(notes)}]"
     return res
 
 
