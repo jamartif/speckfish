@@ -73,11 +73,72 @@ Higiene:
 - `--fallback` aplicado a toda la cadena de `go`, no solo a los batches.
 - Dividir `test_smoke.py` (~2.000 líneas) por módulo y añadir tests de extremo a extremo con un harness falso que escriba los artefactos.
 
+## Fase 4 — Implementado con pruebas (done = evidencia, no casilla)
+
+Idea tomada de [rsc-harness](https://github.com/ericrisco/rsc-harness) (ASDD: «sin evidencia no hay afirmación de hecho»),
+con una ventaja que rsc no tiene: speckfish corre **fuera** del agente, así que puede ejecutar las comprobaciones él
+mismo. Hoy una tarea está hecha cuando el agente (o `reconcile`) marca `- [x]`; ningún test lo respalda.
+
+### 4.1 Done-check por tarea (formato)
+
+Una tarea de `tasks.md` declara su comprobación con `` check: `<comando>` `` en su línea, o en una línea indentada
+justo debajo:
+
+```markdown
+- [ ] T012 [P] [US1] Add the login route in src/auth.py check: `pytest tests/test_auth.py::test_login`
+- [ ] T013 [US1] Reject a wrong password
+  check: `pytest tests/test_auth.py::test_bad_password`
+```
+
+- `parse_tasks` añade `check` (str o `None`) y `refs` (ids `US\d+`, `FR-\d+`, `SC-\d+` citados en el texto).
+- Los prompts de `tasks` y `implement` piden una comprobación ejecutable por tarea que cambia comportamiento, y
+  avisan de que speckfish la ejecutará y desmarcará la tarea si falla.
+
+### 4.2 `verify.py` — ejecutar y clasificar (determinista, sin agente)
+
+`run_check(cmd, cwd, timeout)` ejecuta el comando en la raíz del proyecto, captura salida y código, con timeout
+(`config verify_timeout`, por defecto 300 s). Clasificación por tarea:
+
+| Estado | Significado | Cuenta como hecho |
+|---|---|---|
+| `proven` | falló antes del chunk y pasa después (red → green) | sí |
+| `passing` | pasa ahora, sin medición previa (`speckfish verify` suelto) | sí |
+| `vacuous` | ya pasaba **antes** de implementar: el check no prueba nada | aviso (fallo con `--strict`) |
+| `failing` | código ≠ 0, timeout o comando inexistente | **no**: se desmarca la casilla |
+| `not-run` | la tarea no tiene check | no verificada (nunca «pasada») |
+
+Un timeout o un comando que no arranca es `failing`, nunca `passing` (no hay fail-open).
+
+### 4.3 Dentro de `implement` (opt-in: `--verify` o `config verify=true`)
+
+En `do_implement_chunk`: antes del chunk se ejecutan los checks de sus tareas (medición *red*); después, los de las
+tareas marcadas. Una tarea marcada con check `failing` se **desmarca** (solo su casilla) y el veredicto lo dice; el
+bucle la vuelve a mandar y la detección de estancamiento existente lo para si no avanza. Evidencia en
+`.speckfish/runs/<id>/artifacts/verify-<feature>/` (`<task>.before.log`, `<task>.after.log`, `verify.json`).
+Opt-in porque ejecuta comandos escritos en `tasks.md`: se imprimen antes de ejecutarse.
+
+### 4.4 `speckfish verify [--feature X] [--strict]` — registro de cierre
+
+Ejecuta los checks de todas las tareas marcadas de la feature y escribe `verification.md` + `verify.json` en la
+run: por tarea su estado y su log; trazabilidad; lista de `[MANUAL]` y `not-run`. Código de salida: 0 si no hay
+`failing` (ni `vacuous` con `--strict`), 1 si los hay, 2 si no hay `tasks.md`.
+
+### 4.5 Trazabilidad (solo informe)
+
+`trace.py`: ids `FR-xxx`/`SC-xxx`/`User Story N` de `spec.md` frente a los `refs` de `tasks.md`. Informa de
+requisitos sin tarea y tareas sin requisito. **No bloquea** (bloquear de más también es un fallo).
+
+### Fuera de esta fase (Fase 5)
+
+Revisión Goldfish por chunk sobre su diff, nivel de riesgo por rutas (auth, migraciones, CI → humano), ledger de
+hallazgos en `revise` (máx. rondas, sin repetidos, desenlace por hallazgo), cola `blocking` / `review-after`.
+
 ## Orden recomendado
 
 1. Fase 0 (1–2 PRs pequeños con tests de regresión).
 2. Fase 2: registro de pasos y `kind`/`label` separados.
 3. Fase 1 sobre esa base: `go`, `revise`, `next`, `status`.
 4. Fase 3.
+5. Fase 4 (independiente: se puede hacer ya).
 
 Hacerlo al revés montaría `go` sobre los batches rotos.
