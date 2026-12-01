@@ -172,8 +172,25 @@ def open_manual(tasks: list[dict]) -> list[str]:
     return [t["id"] for t in tasks if t.get("manual") and not t["done"]]
 
 
+# a done-check: `check: `<command>`` on the task line, or on an indented line right below it
+_CHECK = re.compile(r"\bcheck:\s*`([^`]+)`", re.I)
+_CHECK_LINE = re.compile(r"^\s+check:\s*`([^`]+)`", re.I)
+# what a task cites from the spec: a user story, a functional requirement, a success criterion
+_REF = re.compile(r"\b(?:US\d+|FR-\d+|SC-\d+)\b")
+
+
+def _task_id(m: re.Match) -> str:
+    """The id of a task line: its T-number, or its text when it has none (an inserted line does not shift it)."""
+    return m.group("id") or "~" + _WORDS.sub(" ", m.group("text")).strip().lower()[:80]
+
+
+def task_refs(text: str) -> list[str]:
+    """The `US1` / `FR-001` / `SC-002` ids cited in a task's text, once each, in order."""
+    return list(dict.fromkeys(_REF.findall(text)))
+
+
 def parse_tasks(path: Path) -> list[dict]:
-    """Every task of a tasks.md in order: {id, done, text, phase, manual}."""
+    """Every task of a tasks.md in order: {id, done, text, phase, manual, check, refs}."""
     try:
         lines = path.read_text(encoding="utf-8", errors="replace").splitlines()
     except OSError:
@@ -191,11 +208,43 @@ def parse_tasks(path: Path) -> list[dict]:
         m = TASK_LINE.match(ln)
         if m:
             text = m.group("text")
-            # a task without a T-number is named by its text, so an inserted line does not shift it
-            ident = m.group("id") or "~" + _WORDS.sub(" ", text).strip().lower()[:80]
-            tasks.append({"id": ident, "done": m.group("mark") != " ", "text": text, "phase": phase,
-                          "manual": bool(_MANUAL.search(text))})
+            inline = _CHECK.search(text)
+            tasks.append({"id": _task_id(m), "done": m.group("mark") != " ", "text": text, "phase": phase,
+                          "manual": bool(_MANUAL.search(text)), "check": inline.group(1).strip() if inline else None,
+                          "refs": task_refs(text)})
+            continue
+        cont = _CHECK_LINE.match(ln)
+        if cont and tasks and tasks[-1]["check"] is None and not tasks[-1].get("_closed"):
+            tasks[-1]["check"] = cont.group(1).strip()
+            continue
+        if tasks and (not ln.strip() or not ln[:1].isspace()):
+            tasks[-1]["_closed"] = True  # only the lines directly under a task can belong to it
+    for t in tasks:
+        t.pop("_closed", None)
     return tasks
+
+
+def set_task_marks(path: Path, ticked: dict[str, bool]) -> list[str]:
+    """Set the checkbox of the tasks named in `ticked` ({id: done}) and nothing else in the file.
+
+    Same reading as `parse_tasks` (code blocks are skipped). Returns the ids whose mark changed.
+    """
+    with open(path, encoding="utf-8", errors="replace", newline="") as f:
+        text = f.read()                  # newline="": a CRLF file stays CRLF
+    out, changed, in_code = [], [], False
+    for ln in text.splitlines(keepends=True):
+        if _FENCE.match(ln):
+            in_code = not in_code
+        m = None if in_code else TASK_LINE.match(ln.rstrip("\r\n"))
+        if m and _task_id(m) in ticked and (m.group("mark") != " ") != ticked[_task_id(m)]:
+            i = ln.index("[")
+            ln = ln[:i + 1] + ("x" if ticked[_task_id(m)] else " ") + ln[i + 2:]
+            changed.append(_task_id(m))
+        out.append(ln)
+    if changed:
+        with open(path, "w", encoding="utf-8", newline="") as f:
+            f.write("".join(out))
+    return changed
 
 
 def next_chunk(tasks: list[dict], size: int, skip: set[str] | frozenset[str] = frozenset()) -> list[dict]:
