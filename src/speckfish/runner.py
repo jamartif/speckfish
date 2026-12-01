@@ -59,6 +59,7 @@ class StepResult:
     agent_message: str = ""        # the agent's last message: why it stopped, in its own words
     reconcile_message: str = ""    # what the reconcile pass said about the tasks that were not ticked
     blocked: list[str] = field(default_factory=list)   # `BLOCKED:` lines of an implement step
+    sent_ids: list[str] = field(default_factory=list)  # task ids this implement step was given (upper case)
 
     def to_dict(self) -> dict:
         return {k: v for k, v in self.__dict__.items() if k not in ("raw_tail",)}
@@ -266,11 +267,7 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
             sys.stderr.write("\nStopping the agent…  (Ctrl+C again forces it)\n")
             sys.stderr.flush()
             _stop_and_report(proc, job)
-            with contextlib.suppress(Exception):
-                log.close()
-            if job is not None:
-                job.close()
-            raise
+            raise                        # the log and the job are closed in the finally below
         # the clock stops here, before the work of closing: joining the readers and clearing the status line can
         # block (a stuck console, a slow disk) and that is not time the agent spent
         duration = time.time() - started
@@ -280,11 +277,7 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
             stats["suspended_s"] = suspended
         t_out.join(timeout=15)
         t_err.join(timeout=5)
-        with contextlib.suppress(Exception):
-            log.close()
         meter.stop()
-        if job is not None:
-            job.close()                  # anything the agent left running goes with it (the job kills on close)
         code = 124 if timed_out else (proc.returncode if proc.returncode is not None else 1)
         return (code, "".join(out_chunks), "".join(err_chunks), duration, timed_out,
                 idle_closed)
@@ -293,10 +286,17 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
         if proc.poll() is None:      # an unexpected error must not leave the agent running (sandbox off)
             with contextlib.suppress(Exception):
                 _kill_tree(proc, job)
+        # the one place the log and the job are closed, on every path (return, Ctrl+C, an unexpected error). The
+        # job kills whatever the agent left running when it closes. Nothing here may raise: it would hide the
+        # error that brought us here
         with contextlib.suppress(Exception):
-            log.close()              # both are idempotent: the normal path has closed them already
+            t_out.join(timeout=0.5)
+            t_err.join(timeout=0.5)      # the readers have the log: let them finish before it is closed
+        with contextlib.suppress(Exception):
+            log.close()
         if job is not None:
-            job.close()
+            with contextlib.suppress(Exception):
+                job.close()
 
 
 def _say_suspended(meter, label: str, lost: float) -> None:

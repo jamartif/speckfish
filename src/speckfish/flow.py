@@ -350,6 +350,7 @@ def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int
     ids = [t["id"] for t in tasks]
     res = S.do_skill(cfg, "implement", chunk_args(tasks), rid, harness, stream, dry_run,
                      feature=name, step_name=label)
+    res.sent_ids = [i.upper() for i in ids]        # what THIS call was given: a fallback agent gets its own set
     if dry_run:
         return res
     left = _unticked(feature, ids)
@@ -430,13 +431,12 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
             out.update(stopped="budget",
                        reason=budget.describe())
             return out
-        sent = {t["id"].upper() for t in next_chunk(tasks, chunk, blocked)}     # what this call is given
         res, switched = run_with_fallback(cfg, fallback, harness, lambda h, skip=frozenset(blocked): do_implement_chunk(
             cfg, feature, rid, h, chunk, stream, dry_run, skip=skip), sticky)
         if switched:
             out["switched"].append(f"implement: {switched}")
         budget.add(res)
-        blocked |= blocked_ids(res.blocked) & sent      # an id the agent made up, or one not sent, is not skipped
+        blocked |= blocked_ids(res.blocked) & set(res.sent_ids)   # an id it made up, or was not given, is not skipped
         out["steps"].append({"kind": "implement", **res.to_dict()})
         if not res.ok:
             out.update(stopped="blocked" if res.error_kind == "blocked" else "implement",

@@ -7,6 +7,7 @@ what it needs: a `gradlew` needs Java, a `package.json` needs node, and a new pr
 """
 from __future__ import annotations
 
+import functools
 import os
 import re
 import shutil
@@ -57,6 +58,7 @@ def from_plan(plan: Path) -> dict[str, str]:
     return out
 
 
+@functools.lru_cache(maxsize=64)
 def _real(tool: str, path: str | None) -> bool:
     """Is `path` the tool? `python` in WindowsApps is either the Store's stub (it opens the Store) or a real
     Python installed from the Store: only running it tells them apart. Other tools (winget, node...) live in
