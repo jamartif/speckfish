@@ -538,6 +538,13 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--prefix", default="spfish",
                     help="prefix for the generated slash commands (default: spfish)")
 
+    def add_verify_options(sp) -> None:
+        sp.add_argument("--verify", action="store_true",
+                        help="run each task's `check:` command after the chunk and untick the tasks whose "
+                             "check fails (also `config verify=true`); the commands come from tasks.md")
+        sp.add_argument("--strict", action="store_true",
+                        help="with --verify, a check that already passed before the work also fails (implies --verify)")
+
     # one subcommand per remaining Spec Kit skill (constitution, tasks, analyze, checklist, ...)
     for skill, spec in SKILL_SPECS.items():
         sp = sub.add_parser(skill, help=f"{spec['skill']} → writes {spec['writes']}")
@@ -556,6 +563,7 @@ def build_parser() -> argparse.ArgumentParser:
                             help="stop after this many chunks (default: until every task is ticked)")
             sp.add_argument("--budget", type=float, default=None,
                             help="stop before a chunk once this much was spent (usd or credits)")
+            add_verify_options(sp)
 
     def add_flow_options(sp, implement: bool = True) -> None:
         sp.add_argument("--max-rounds", type=int, default=2,
@@ -570,6 +578,7 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--no-drift", action="store_true", help="skip drift after implement")
             sp.add_argument("--chunk", type=_non_negative, default=CHUNK_DEFAULT,
                             help="tasks per implement call (default: 5; 0 = all in one call)")
+            add_verify_options(sp)
 
     sp = sub.add_parser("go", help="idea -> specs -> plans -> tasks -> reviewed design (-> code), resumable")
     sp.add_argument("description", nargs="?", default="",
@@ -597,11 +606,17 @@ def build_parser() -> argparse.ArgumentParser:
                          "reviewing again (use a review that was run by hand or recorded as failed)")
     add_flow_options(sp, implement=False)
 
+    sp = sub.add_parser("verify", help="run the done-checks of the ticked tasks and write the closing record")
+    sp.add_argument("--feature", default=None, help="number, name or path (default: the current one)")
+    sp.add_argument("--strict", action="store_true",
+                    help="a check that already passed before the work (vacuous) also fails")
+    sp.add_argument("--run-id", default=None)
+
     sub.add_parser("status", help="where every feature stands, what is next and what it cost")
 
     sp = sub.add_parser("config", help="show or change the project defaults")
     sp.add_argument("set", nargs="?", default=None,
-                    help="KEY=VALUE to store (harness, model, profile, egm_root, specify, language, fallback, permissions, unsafe, env_allowlist, keep_runs, fullscreen)")
+                    help="KEY=VALUE to store (harness, model, profile, egm_root, specify, language, fallback, permissions, unsafe, env_allowlist, keep_runs, fullscreen, verify, verify_timeout)")
 
     sub.add_parser("features", help="list features under specs/ and which one is active")
 
@@ -915,6 +930,55 @@ def cmd_implement(run: Run) -> int:
     return flow_exit_code(out)
 
 
+def cmd_verify(run: Run) -> int:
+    """Run the `check:` of every ticked task and write the closing record (verification.md + verify.json)."""
+    from . import trace as T
+    from . import verify as V
+    from .workspace import parse_tasks
+    args, cfg = run.args, run.cfg
+    feat = _current_feature_or_error(run)
+    if feat is None:
+        return EXIT_ERROR
+    tasks_md = feat / "tasks.md"
+    tasks = parse_tasks(tasks_md)
+    if not tasks:
+        msg = f"{norm(tasks_md)} has no tasks (does it exist? run `speckfish tasks` first)"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return EXIT_ERROR
+    rid = S.ensure_run(cfg, args.run_id)
+    folder = V.evidence_dir(cfg.runs_dir, rid, feat.name)
+    entries: dict[str, dict] = {}
+    ticked = [t for t in tasks if t["done"]]
+    if any(t.get("check") for t in ticked):
+        print("speckfish verify runs the commands written in tasks.md:", file=sys.stderr)
+    for t in ticked:
+        after = None
+        if t.get("check"):
+            after = V.run_check(t["check"], cfg.root, cfg.verify_timeout)
+            V.write_log(folder, t["id"], "after", after)
+        entries[t["id"]] = V.entry(t, V.classify(t.get("check"), None, after), None, after, folder)
+    report = T.trace(feat, tasks)
+    manual = [t["id"] for t in tasks if t.get("manual")]
+    V.write_entries(folder, feat.name, entries, {"strict": bool(args.strict), "manual": manual, "trace": report})
+    md = V.write_markdown(folder, V.render_markdown(feat.name, ticked, entries, manual, report, args.strict))
+    counts: dict[str, int] = {}
+    for e in entries.values():
+        counts[e["state"]] = counts.get(e["state"], 0) + 1
+    bad = [i for i, e in entries.items()
+           if e["state"] == V.FAILING or (args.strict and e["state"] == V.VACUOUS)]
+    out = {"run_id": rid, "feature": feat.name, "ok": not bad, "counts": counts, "failing": bad,
+           "manual": manual, "trace": report, "record": norm(md)}
+    lines = [f"{feat.name}: " + (", ".join(f"{n} {k}" for k, n in sorted(counts.items())) or "no ticked task")]
+    if bad:
+        lines.append(f"  failing: {', '.join(bad)}")
+    if manual:
+        lines.append(f"  [MANUAL] left for you: {', '.join(manual)}")
+    lines += ["  " + ln for ln in T.render_lines(report)]
+    lines.append(f"  record: {norm(md)}")
+    run.emit(out, "\n".join(lines))
+    return EXIT_OK if not bad else EXIT_BLOCKERS
+
+
 def cmd_explore(run: Run) -> int:
     """brainstorm / draft."""
     args, cfg = run.args, run.cfg
@@ -964,7 +1028,8 @@ def cmd_config(run: Run) -> int:
         key, value = args.set.split("=", 1)
         key = key.strip()
         allowed = {"harness", "model", "profile", "egm_root", "specify", "language", "fallback",
-                   "permissions", "unsafe", "env_allowlist", "keep_runs", "fullscreen", "require_tools", "skip_tools"}
+                   "permissions", "unsafe", "env_allowlist", "keep_runs", "fullscreen", "require_tools", "skip_tools",
+                   "verify", "verify_timeout"}
         if key.startswith("timeout."):
             step = key.split(".", 1)[1]
             if not value.strip().isdigit():
@@ -987,6 +1052,16 @@ def cmd_config(run: Run) -> int:
         if key == "permissions" and value not in ("scoped", "open"):
             run.emit({"error": "permissions must be scoped or open"}, "ERROR: permissions must be scoped or open")
             return EXIT_ENV
+        if key == "verify_timeout":
+            if not value.isdigit() or int(value) < 1:
+                run.emit({"error": "verify_timeout must be a number of seconds"},
+                         "ERROR: verify_timeout must be a number of seconds (1 or more)")
+                return EXIT_ENV
+            cfg.verify_timeout = int(value)
+            path = cfg.save()
+            run.emit({"saved": norm(path), key: cfg.verify_timeout},
+                     f"saved {key}={cfg.verify_timeout} → {norm(path)}")
+            return EXIT_OK
         if key == "keep_runs":
             if not value.isdigit():
                 run.emit({"error": "keep_runs must be a number"}, "ERROR: keep_runs must be a number (0 = never delete)")
@@ -995,7 +1070,7 @@ def cmd_config(run: Run) -> int:
             path = cfg.save()
             run.emit({"saved": norm(path), key: cfg.keep_runs}, f"saved {key}={cfg.keep_runs} → {norm(path)}")
             return EXIT_OK
-        if key in ("unsafe", "fullscreen"):
+        if key in ("unsafe", "fullscreen", "verify"):
             if value.lower() not in ("true", "false", "1", "0", "yes", "no", "on", "off"):
                 run.emit({"error": f"{key} must be true or false"}, f"ERROR: {key} must be true or false")
                 return EXIT_ENV
@@ -1338,7 +1413,7 @@ HANDLERS = {
     "features": cmd_features, "config": cmd_config, "runs": cmd_runs, "report": cmd_report,
     "show": cmd_show, "brainstorm": cmd_explore, "draft": cmd_explore,
     **{name: cmd_skill for name in SKILL_SPECS},
-    "implement": cmd_implement,
+    "implement": cmd_implement, "verify": cmd_verify,
 }
 
 
@@ -1372,6 +1447,12 @@ def main(argv: list[str] | None = None) -> int:
         cfg.model = args.model
     if getattr(args, "unsafe", False):
         cfg.unsafe = True
+    if getattr(args, "strict", False):
+        cfg.verify_strict = True
+        if args.cmd != "verify":
+            cfg.verify = True                  # `implement --strict` means `--verify` with the strict reading
+    if getattr(args, "verify", False):
+        cfg.verify = True
     from . import prompts as _prompts
     _prompts.ALLOW_OUTSIDE_ROOT = bool(getattr(args, "allow_outside_root", False))
     if not getattr(args, "fallback", None) and cfg.fallback:

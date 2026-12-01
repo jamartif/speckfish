@@ -8,11 +8,13 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 
 from . import prompts, toolchain
 from . import steps as S
+from . import verify as V
 from .config import Config, find_report, norm, parse_consolidated
 from .runner import StepResult, run_step
 from .store import read_json_cached, write_json_atomic
@@ -24,6 +26,7 @@ from .workspace import (
     next_chunk,
     open_manual,
     parse_tasks,
+    set_task_marks,
 )
 
 _MARKS = re.compile(r"\[[ xX]\]")
@@ -337,6 +340,39 @@ def _unticked(feature: Path, ids: list[str]) -> list[dict]:
     return [t for t in parse_tasks(feature / "tasks.md") if t["id"] in ids and not t["done"]]
 
 
+def _measure(cfg: Config, tasks: list[dict], phase: str, folder) -> dict:
+    """Run the `check:` of each task and keep its log (`<task>.<phase>.log`). {task id: CheckResult}."""
+    out = {}
+    for t in tasks:
+        if t.get("check"):
+            print(f"verify ({phase}) {t['id']}", file=sys.stderr, flush=True)
+            out[t["id"]] = V.run_check(t["check"], cfg.root, cfg.verify_timeout)
+            V.write_log(folder, t["id"], phase, out[t["id"]])
+    return out
+
+
+def _verify_chunk(cfg: Config, feature: Path, rid: str, ids: list[str], before: dict) -> tuple[list[str], str]:
+    """After a chunk: run the checks of its ticked tasks, untick the ones that fail. (unticked ids, note)."""
+    tasks_md = feature / "tasks.md"
+    done = [t for t in parse_tasks(tasks_md) if t["id"] in ids and t["done"] and t.get("check")]
+    if not done:
+        return [], ""
+    folder = V.evidence_dir(cfg.runs_dir, rid, feature.name)
+    after = _measure(cfg, done, "after", folder)
+    strict = bool(getattr(cfg, "verify_strict", False))
+    failed, notes = [], []
+    for t in done:
+        state = V.classify(t["check"], before.get(t["id"]), after.get(t["id"]))
+        V.record_entry(folder, feature.name, t, state, before.get(t["id"]), after.get(t["id"]))
+        if not V.counts_as_done(state, strict):
+            failed.append(t["id"])
+        notes.append(f"{t['id']} {state}")
+    if failed:
+        set_task_marks(tasks_md, {i: False for i in failed})
+    note = "  [verify: " + ", ".join(notes) + (f"; unticked {', '.join(failed)}" if failed else "") + "]"
+    return failed, note
+
+
 def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
                        stream: bool = True, dry_run: bool = False,
                        skip: frozenset[str] = frozenset()) -> StepResult:
@@ -348,6 +384,10 @@ def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int
         return StepResult(step=label, kind="implement", ok=True, exit_code=0, duration_s=0.0,
                           verdict="no pending task")
     ids = [t["id"] for t in tasks]
+    verify_on = bool(getattr(cfg, "verify", False)) and not dry_run
+    before: dict = {}
+    if verify_on:                       # the red measurement: what each check says before the agent starts
+        before = _measure(cfg, tasks, "before", V.evidence_dir(cfg.runs_dir, rid, name))
     res = S.do_skill(cfg, "implement", chunk_args(tasks), rid, harness, stream, dry_run,
                      feature=name, step_name=label)
     res.sent_ids = [i.upper() for i in ids]        # what THIS call was given: a fallback agent gets its own set
@@ -378,14 +418,21 @@ def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int
         reconciled_ids = newly
         left = _unticked(feature, ids)
         recovered = True
+    unticked_by_verify: list[str] = []
+    verify_note = ""
+    if verify_on:
+        unticked_by_verify, verify_note = _verify_chunk(cfg, feature, rid, ids, before)
+        left = _unticked(feature, ids)
     ticked = len(ids) - len(left)
     res.tasks_done, res.tasks_total = count_tasks(feature / "tasks.md")
     res.verdict = f"{ticked}/{len(ids)} of this chunk ticked  ({res.tasks_done}/{res.tasks_total} overall)"
     if reconciled_ids:
         res.verdict += "  [reconcile ticked: " + ", ".join(reconciled_ids) + "]"
+    res.verdict += verify_note
     if recovered and ticked and stuck_on_ticks and res.exit_code == 0:
         res.ok, res.error = True, ""          # only the missing ticks failed it, and the reconcile fixed that
-    elif not ticked and res.ok:
+    elif not ticked and res.ok and not unticked_by_verify:
+        # (a chunk the checks unticked is not "ticked nothing": it goes round again, and the stall rule stops it)
         res.ok = False
         res.error = (f"none of the {len(ids)} task(s) of this chunk got ticked, "
                      f"even after checking the code against them")

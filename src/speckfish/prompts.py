@@ -248,6 +248,11 @@ SKILL_SPECS = {
         "hint": "optional task generation constraints",
         "args_required": False,
         "default_args": "",
+        "headless_note": "For every task that changes behaviour, add an executable done-check: a "
+                         "``check: `<command>` `` at the end of the task line, or on an indented line right "
+                         "below it. The command must fail before the work and pass after it (a test that "
+                         "names the behaviour), and must run from the project root. speckfish runs these "
+                         "checks itself. Cite the spec ids a task covers (`US1`, `FR-001`, `SC-001`).",
         "writes": "specs/<feature>/tasks.md",
     },
     "analyze": {
@@ -287,7 +292,9 @@ SKILL_SPECS = {
                          "from earlier code: do not stop at a build error you can fix, but never delete, skip or weaken a test to "
                          "make it pass, and list every file you changed outside the tasks. As you finish each task, change its `- [ ]` checkbox "
                          "to `- [x]` in tasks.md: that is the only record of what is done, and the "
-                         "next run resumes from there.",
+                         "next run resumes from there. Tasks may carry a ``check: `<command>` `` "
+                         "(on the task line or right below it): run it and make it pass before ticking the task. "
+                         "speckfish runs those checks itself and unticks any task whose check fails.",
         "writes": "source code and tests (destructive: it writes files)",
         "dangerous": True,
     },
