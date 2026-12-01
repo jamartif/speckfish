@@ -128,10 +128,82 @@ run: por tarea su estado y su log; trazabilidad; lista de `[MANUAL]` y `not-run`
 `trace.py`: ids `FR-xxx`/`SC-xxx`/`User Story N` de `spec.md` frente a los `refs` de `tasks.md`. Informa de
 requisitos sin tarea y tareas sin requisito. **No bloquea** (bloquear de más también es un fallo).
 
-### Fuera de esta fase (Fase 5)
+### Fuera de esta fase
 
-Revisión Goldfish por chunk sobre su diff, nivel de riesgo por rutas (auth, migraciones, CI → humano), ledger de
-hallazgos en `revise` (máx. rondas, sin repetidos, desenlace por hallazgo), cola `blocking` / `review-after`.
+Lo que sigue a la verificación está en la Fase 5.
+
+## Fase 5 — Revisión que converge, riesgo calculado y cola de decisiones
+
+También tomada de rsc-harness (ASDD), adaptada a que speckfish orquesta desde fuera. Depende de la Fase 4
+(toca `flow.py` y `cli.py` en los mismos sitios): se empieza cuando esa esté integrada. Orden interno: 5.1 y 5.2
+(deterministas, baratas), luego 5.3, y 5.4 al final (es la única que gasta llamadas de agente).
+
+### 5.1 `risk.py` — el riesgo lo decide el cambio, nunca el agente
+
+Clasifica un diff (rutas cambiadas entre el `git_snapshot` de antes y el de después del chunk, más las líneas
+añadidas) en un nivel:
+
+| Nivel | Qué toca | Consecuencia |
+|---|---|---|
+| 0 | solo docs/texto (`*.md`, `docs/`, `*.txt`) | sin revisión |
+| 1 | código normal | una revisión goldfish del chunk (5.4) |
+| 2 | auth/sesiones/contraseñas, pagos, migraciones, `.github/workflows` y CI, secretos/`.env`, despliegue | revisión **y** entrada `blocking` en la cola: aprueba un humano |
+
+- Tabla por defecto de patrones de ruta + patrones de contenido en lo añadido (hash de contraseñas, cookies de
+  sesión, claves), para que el código de auth en `src/app.py` siga siendo nivel 2.
+- `config risk_paths` añade patrones propios; nunca se puede bajar un nivel desde el prompt.
+- `speckfish risk [--base <ref>]` lo imprime (nivel, rutas que lo provocan); `--json` para CI.
+
+### 5.2 `ledger.py` — los hallazgos se registran y el bucle converge
+
+Un `.speckfish/ledger.jsonl` append-only por proyecto, con entradas `finding`, `round` y `outcome`:
+
+- **Ronda máxima 3** por ámbito (`<feature>/doc` para `revise`, `<feature>/<chunk>` para 5.4). La 4.ª se rechaza
+  y el ámbito se **aparca** (5.3) en vez de seguir iterando. Sustituye al contador suelto de `advance`.
+- **Sin repetidos**: un hallazgo es el mismo si comparte fichero y ≥ 50 % de palabras (Jaccard) con uno ya
+  registrado, o la misma clase y ≥ 20 %. Se marca `repeat` y **no se vuelve a mandar** al agente que corrige.
+- **Desenlace**: el que desaparece en la ronda siguiente se cierra como `fixed` automáticamente; el humano puede
+  cerrar otros como `false|intentional|irrelevant` (`speckfish findings outcome <id> <desenlace>`).
+- **Hallazgos sin ancla**: un blocker sin `fichero:línea` o sin escenario de fallo se marca `unanchored` en el
+  informe. Solo informa: no cambia el código de salida de `review` (cambiar el gate existente es otra decisión).
+- `speckfish findings [--feature X] [--stats]`: lista y ruido medido (repetidos, falsos, rondas por ámbito).
+
+### 5.3 Cola de decisiones — aparcar, no bloquear
+
+`specs/<feature>/decision-queue.md`, una línea por entrada y exactamente con esta forma:
+
+```markdown
+- [blocking] Q3 — <qué hay que decidir>, <evidencia (ruta)>, <tarea o ámbito>
+- [review-after] Q4 — <supuesto tomado>, <dónde está registrado>, <tarea o ámbito>
+```
+
+- **`blocking`**: chunk de nivel 2, ámbito sin convergencia tras 3 rondas, tareas `BLOCKED:` del agente. Sus
+  tareas pasan al conjunto `skip` de `implement_loop` y **el bucle sigue con las independientes**.
+- **`review-after`**: los valores por defecto que asumió `clarify` (`questions.md`), checks `vacuous` de la
+  Fase 4. Nunca paran nada; salen en el informe final.
+- Solo un humano cierra una entrada: `speckfish decide Q3 --approve|--reject ["nota"]`. Si un paso de agente
+  modifica el fichero (comparando snapshots, como ya hace `reconcile`), el paso falla.
+- `status`, `report` y `verification.md` muestran las entradas abiertas. `verify` y `go` salen con 1 si queda
+  alguna `blocking` abierta.
+
+### 5.4 Revisión goldfish por chunk (opt-in: `implement --review-chunks`)
+
+Tras cada chunk, según el nivel de 5.1:
+
+1. Se escribe el diff del chunk a un fichero en la run (`chunk-<n>.diff`); el diff no entra en el prompt.
+2. Revisión EGM con contexto limpio sobre ese diff + `spec.md` + las tareas del chunk y sus checks. El revisor
+   contesta dos cosas: cumplimiento del spec (**falta**, **sobra** — comportamiento que ningún requisito pidió,
+   siempre hallazgo —, **malinterpretado**) y calidad del código.
+3. Los hallazgos van al ledger (5.2). Si hay blockers, un paso de corrección recibe solo los no repetidos; desde la
+   ronda 2 se revisa solo el diff nuevo. Tras la 3.ª ronda sin converger → `blocking` y se aparca.
+4. El brief del revisor nunca dice qué no señalar ni justifica decisiones (anti-prejuicio).
+
+### Tests
+
+Por cada pieza, con el harness falso existente: tabla de riesgo (incluido contenido de auth en un fichero
+genérico), deduplicación y 4.ª ronda rechazada, desenlace `fixed` inferido, cola con las dos clases y `decide`,
+el bucle que sigue con tareas independientes tras aparcar, y `--review-chunks` apagado sin cambios de
+comportamiento.
 
 ## Orden recomendado
 
@@ -140,5 +212,6 @@ hallazgos en `revise` (máx. rondas, sin repetidos, desenlace por hallazgo), col
 3. Fase 1 sobre esa base: `go`, `revise`, `next`, `status`.
 4. Fase 3.
 5. Fase 4 (independiente: se puede hacer ya).
+6. Fase 5, sobre la Fase 4.
 
 Hacerlo al revés montaría `go` sobre los batches rotos.
