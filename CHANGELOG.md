@@ -12,6 +12,10 @@ Done means evidence (PLAN.md, phase 4): speckfish runs the checks itself instead
 - **`speckfish verify [--feature X] [--strict]`** runs the checks of every ticked task and writes `verification.md` and `verify.json` (states, logs, traceability, `[MANUAL]` and `not-run` tasks). Exit `0` clean, `1` failing (or vacuous with `--strict`), `2` no `tasks.md`.
 - **Traceability, report only:** the `FR-xxx`, `SC-xxx` and `User Story N` ids of `spec.md` against the `refs` of the tasks; it lists requirements without a task and tasks without a requirement and never blocks.
 
+Converging review, computed risk and a decision queue (PLAN.md, phase 5).
+
+- **`speckfish risk [--base REF] [--json]`** and `risk.py`: the change decides its tier, never the agent. 0 docs only, 1 code, 2 auth/sessions/passwords, payments, migrations, CI, secrets and `.env`, deployment. Paths are matched as whole words (`author.py` is not auth), tests are tier 1, and added lines count too (password hashing, session cookies, token signing, a secret assigned in a generic file). `config risk_paths` only adds tier-2 patterns.
+
 ## v0.4.4 — 2026-12-01
 
 From a fourth review, of 0.4.3's own fixes:

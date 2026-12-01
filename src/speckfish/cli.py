@@ -612,11 +612,14 @@ def build_parser() -> argparse.ArgumentParser:
                     help="a check that already passed before the work (vacuous) also fails")
     sp.add_argument("--run-id", default=None)
 
+    sp = sub.add_parser("risk", help="risk tier (0 docs, 1 code, 2 sensitive) of what changed, decided by the diff")
+    sp.add_argument("--base", default=None, help="compare with this git ref (default: HEAD, so the uncommitted work)")
+
     sub.add_parser("status", help="where every feature stands, what is next and what it cost")
 
     sp = sub.add_parser("config", help="show or change the project defaults")
     sp.add_argument("set", nargs="?", default=None,
-                    help="KEY=VALUE to store (harness, model, profile, egm_root, specify, language, fallback, permissions, unsafe, env_allowlist, keep_runs, fullscreen, verify, verify_timeout)")
+                    help="KEY=VALUE to store (harness, model, profile, egm_root, specify, language, fallback, permissions, unsafe, env_allowlist, keep_runs, fullscreen, verify, verify_timeout, risk_paths)")
 
     sub.add_parser("features", help="list features under specs/ and which one is active")
 
@@ -979,6 +982,20 @@ def cmd_verify(run: Run) -> int:
     return EXIT_OK if not bad else EXIT_BLOCKERS
 
 
+def cmd_risk(run: Run) -> int:
+    """Print the risk tier of the change (paths and added lines); never asks an agent."""
+    from . import risk as R
+    changes = R.diff_against(run.cfg.root, run.args.base)
+    if changes is None:
+        msg = "cannot read the change: is this a git repository?"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return EXIT_ERROR
+    risk = R.classify_diff(changes, R.extra_patterns(run.cfg))
+    out = {**risk.to_dict(), "base": run.args.base or "HEAD", "paths": sorted(changes)}
+    run.emit(out, R.render(risk) + ("" if changes else "\n  (no change)"))
+    return EXIT_OK
+
+
 def cmd_explore(run: Run) -> int:
     """brainstorm / draft."""
     args, cfg = run.args, run.cfg
@@ -1029,7 +1046,7 @@ def cmd_config(run: Run) -> int:
         key = key.strip()
         allowed = {"harness", "model", "profile", "egm_root", "specify", "language", "fallback",
                    "permissions", "unsafe", "env_allowlist", "keep_runs", "fullscreen", "require_tools", "skip_tools",
-                   "verify", "verify_timeout"}
+                   "verify", "verify_timeout", "risk_paths"}
         if key.startswith("timeout."):
             step = key.split(".", 1)[1]
             if not value.strip().isdigit():
@@ -1413,7 +1430,7 @@ HANDLERS = {
     "features": cmd_features, "config": cmd_config, "runs": cmd_runs, "report": cmd_report,
     "show": cmd_show, "brainstorm": cmd_explore, "draft": cmd_explore,
     **{name: cmd_skill for name in SKILL_SPECS},
-    "implement": cmd_implement, "verify": cmd_verify,
+    "implement": cmd_implement, "verify": cmd_verify, "risk": cmd_risk,
 }
 
 

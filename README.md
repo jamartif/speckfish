@@ -356,6 +356,18 @@ speckfish runs these itself (no agent), from the project root, and classifies ea
 - `speckfish implement --verify` (also `go --implement --verify`, or `config verify=true`) measures the checks before a chunk and after it, and unticks only the checkbox of a ticked task whose check fails; the loop sends it again and the usual stall detection stops it if nothing advances. It is opt-in because it runs commands written in `tasks.md`: each one is printed before it runs. `config verify_timeout=<seconds>` (default 300) bounds each command.
 - `speckfish verify [--feature X] [--strict]` runs the checks of every ticked task and writes `verification.md` and `verify.json` under `.speckfish/runs/<id>/artifacts/verify-<feature>/`, with one log per task, the `[MANUAL]` and `not-run` tasks and a traceability report (spec ids `FR-xxx`, `SC-xxx`, `User Story N` against the ids the tasks cite; it never blocks). It does not edit `tasks.md`. Exit `0` when nothing failed, `1` when a check failed (or was vacuous with `--strict`), `2` without a `tasks.md`.
 
+### Risk, decided by the change
+
+`speckfish risk [--base REF] [--json]` classifies what changed (the uncommitted work, or everything since `REF`) without asking an agent:
+
+| Tier | What it touches | Consequence |
+|---|---|---|
+| 0 | only docs and text (`*.md`, `docs/`, `*.txt`) | no review |
+| 1 | ordinary code | one fresh-context review of the chunk (`implement --review-chunks`) |
+| 2 | auth, sessions, passwords, payments, migrations, CI (`.github/workflows`), secrets and `.env`, deployment | a review and a `blocking` entry in the decision queue |
+
+The tier comes from the changed paths and from the added lines, so password hashing, session cookies, token signing or a secret assigned in `src/app.py` are tier 2 too. Names are matched as whole words (`auth_service.py` is auth, `author.py` is not) and test files are tier 1. Nothing the prompt or the agent says can lower a tier; `config risk_paths="src/legacy/*,ledger/"` (comma list) can only add tier-2 patterns.
+
 ### Step by step
 
 ```bash
@@ -473,6 +485,7 @@ Global flags accepted by every command (before or after the subcommand):
 |---|---|---|
 | `implement` | `--feature` · `--yes` · `--verify` · `--strict` | writes code and tests (one feature, gated on purpose); with `--verify` runs each task's `check:` and unticks the ones that fail |
 | `verify` | `--feature` · `--strict` | runs the `check:` of every ticked task, writes `verification.md` + `verify.json` (exit 0 clean, 1 failing, 2 no `tasks.md`) |
+| `risk` | `--base REF` · `--json` | risk tier (0 docs, 1 code, 2 sensitive) of the change, with the paths that raise it; deterministic, no agent |
 
 ### A complete worked example
 
@@ -979,6 +992,7 @@ $ speckfish review --interactive
 | `fullscreen` | `true` | the console takes the whole terminal |
 | `verify` | `false` | `implement` runs each task's `check:` and unticks the tasks whose check fails (same as `--verify`) |
 | `verify_timeout` | `300` | seconds a `check:` command may run before it counts as failing |
+| `risk_paths` | — | comma list of extra path patterns (`src/legacy/*,ledger/`) that make a change risk tier 2; it can only raise a tier |
 | `egm_root` · `specify` · `timeout.<step>` | | where EGM is, how to run Spec Kit, per-step timeouts in seconds |
 
 | Variable | What it does |

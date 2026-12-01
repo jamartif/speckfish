@@ -118,6 +118,7 @@ class Config:
     verify_strict: bool = field(default=False, repr=False)          # runtime only (`--strict`): vacuous checks fail
     fullscreen: bool = True       # the console takes the whole terminal (alternate screen)
     skip_tools: str = ""          # comma list of detected tools to leave out of the check (a false positive)
+    risk_paths: str = ""          # comma list of extra path patterns that make a change risk tier 2 (never lowers one)
     require_tools: str = ""       # comma list of commands `implement` needs on PATH, besides the detected ones
     env_allowlist: str = ""       # comma list (NAME or PREFIX_*): the only variables the agent inherits
     egm_root_from_env: bool = field(default=False, repr=False)      # runtime only, never saved
@@ -149,7 +150,7 @@ class Config:
             if int(data.get("schema") or 1) < cls.SCHEMA:
                 data.pop("timeouts", None)
             for k in ("harness", "egm_root", "specify", "model", "profile", "language", "fallback",
-                  "permissions", "env_allowlist", "fullscreen", "require_tools", "skip_tools"):
+                  "permissions", "env_allowlist", "fullscreen", "require_tools", "skip_tools", "risk_paths"):
                 if k in data:
                     setattr(cfg, k, data[k])
             cfg.unsafe_in_repo = data.get("unsafe") is True          # read, never obeyed
