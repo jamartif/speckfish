@@ -54,7 +54,7 @@ SESSION_COMMANDS = {
 }
 # the order people use them in; whatever else the CLI has follows alphabetically
 ORDER = ("constitution", "specify", "go", "plan", "tasks", "analyze", "clarify", "checklist", "review",
-         "revise", "implement", "converge", "drift", "next", "feature", "status")
+         "revise", "implement", "verify", "converge", "drift", "next", "feature", "status")
 HIDDEN = {"shell", "editors", "pipeline"}
 # what the menu says: the parser's own help describes files and skills, which reads like internals
 FRIENDLY = {
@@ -69,6 +69,10 @@ FRIENDLY = {
     "review": "Goldfish review of the plan (EGM)",
     "revise": "Fix the review's blockers, then review again",
     "implement": "Write the code, task by task (asks first)",
+    "verify": "Run each ticked task's check and write the closing record",
+    "findings": "Review findings ledger: list, noise statistics, close one",
+    "decide": "Close an entry of the decision queue (Qn --approve | --reject)",
+    "risk": "Risk tier of what changed (0 docs, 1 code, 2 sensitive)",
     "converge": "Add the work the code still lacks to tasks.md",
     "drift": "Does the code still match the design?",
     "status": "Where each feature stands, what is next, what it cost",

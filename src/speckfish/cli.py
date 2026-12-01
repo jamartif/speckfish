@@ -538,6 +538,18 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--prefix", default="spfish",
                     help="prefix for the generated slash commands (default: spfish)")
 
+    def add_verify_options(sp) -> None:
+        sp.add_argument("--verify", action="store_true",
+                        help="run each task's `check:` command after the chunk and untick the tasks whose "
+                             "check fails (also `config verify=true`); the commands come from tasks.md")
+        sp.add_argument("--strict", action="store_true",
+                        help="with --verify, a check that already passed before the work also fails (implies --verify)")
+
+    def add_review_chunks_option(sp) -> None:
+        sp.add_argument("--review-chunks", action="store_true",
+                        help="after each chunk, review its diff with a fresh context (risk tier 0: none, "
+                             "1: one review, 2: review and a blocking decision); off by default")
+
     # one subcommand per remaining Spec Kit skill (constitution, tasks, analyze, checklist, ...)
     for skill, spec in SKILL_SPECS.items():
         sp = sub.add_parser(skill, help=f"{spec['skill']} → writes {spec['writes']}")
@@ -556,6 +568,8 @@ def build_parser() -> argparse.ArgumentParser:
                             help="stop after this many chunks (default: until every task is ticked)")
             sp.add_argument("--budget", type=float, default=None,
                             help="stop before a chunk once this much was spent (usd or credits)")
+            add_verify_options(sp)
+            add_review_chunks_option(sp)
 
     def add_flow_options(sp, implement: bool = True) -> None:
         sp.add_argument("--max-rounds", type=int, default=2,
@@ -570,6 +584,8 @@ def build_parser() -> argparse.ArgumentParser:
             sp.add_argument("--no-drift", action="store_true", help="skip drift after implement")
             sp.add_argument("--chunk", type=_non_negative, default=CHUNK_DEFAULT,
                             help="tasks per implement call (default: 5; 0 = all in one call)")
+            add_verify_options(sp)
+            add_review_chunks_option(sp)
 
     sp = sub.add_parser("go", help="idea -> specs -> plans -> tasks -> reviewed design (-> code), resumable")
     sp.add_argument("description", nargs="?", default="",
@@ -597,11 +613,33 @@ def build_parser() -> argparse.ArgumentParser:
                          "reviewing again (use a review that was run by hand or recorded as failed)")
     add_flow_options(sp, implement=False)
 
+    sp = sub.add_parser("verify", help="run the done-checks of the ticked tasks and write the closing record")
+    sp.add_argument("--feature", default=None, help="number, name or path (default: the current one)")
+    sp.add_argument("--strict", action="store_true",
+                    help="a check that already passed before the work (vacuous) also fails")
+    sp.add_argument("--run-id", default=None)
+
+    sp = sub.add_parser("risk", help="risk tier (0 docs, 1 code, 2 sensitive) of what changed, decided by the diff")
+    sp.add_argument("--base", default=None, help="compare with this git ref (default: HEAD, so the uncommitted work)")
+
+    sp = sub.add_parser("findings", help="the findings ledger: list, noise statistics, close one (`findings outcome <id> <fixed|false|intentional|irrelevant>`)")
+    sp.add_argument("args", nargs="*", help="`outcome <id> <outcome>` to close a finding (default: list them)")
+    sp.add_argument("--feature", default=None, help="only this feature's findings: number or name")
+    sp.add_argument("--stats", action="store_true", help="repeats, false findings and rounds per scope instead of the list")
+
+    sp = sub.add_parser("decide", help="close an entry of a feature's decision queue (only a person does)")
+    sp.add_argument("qid", help="the entry to close: Q3")
+    sp.add_argument("note", nargs="?", default="", help="why (kept in the file with the date)")
+    mode = sp.add_mutually_exclusive_group(required=True)
+    mode.add_argument("--approve", action="store_true", help="accept it: what was parked goes on")
+    mode.add_argument("--reject", action="store_true", help="refuse it: its ticked tasks are unticked so they are redone")
+    sp.add_argument("--feature", default=None, help="number, name or path (default: the one that has that entry)")
+
     sub.add_parser("status", help="where every feature stands, what is next and what it cost")
 
     sp = sub.add_parser("config", help="show or change the project defaults")
     sp.add_argument("set", nargs="?", default=None,
-                    help="KEY=VALUE to store (harness, model, profile, egm_root, specify, language, fallback, permissions, unsafe, env_allowlist, keep_runs, fullscreen)")
+                    help="KEY=VALUE to store (harness, model, profile, egm_root, specify, language, fallback, permissions, unsafe, env_allowlist, keep_runs, fullscreen, verify, verify_timeout, risk_paths)")
 
     sub.add_parser("features", help="list features under specs/ and which one is active")
 
@@ -829,12 +867,18 @@ def cmd_review(run: Run) -> int:
         run.emit(ana.to_dict(), summarize(ana.to_dict(), run.root))
         if not ana.ok:
             return EXIT_ERROR
-        return run.finish(S.do_review(cfg, str(doc), args.run_id, run.harness(), args.profile,
-                                      args.stage, run.stream, args.dry_run, args.target_file,
-                                      interactive=getattr(args, "interactive", False)))
-    return run.finish(S.do_review(cfg, args.target, args.run_id, run.harness(), args.profile,
-                                  args.stage, run.stream, args.dry_run, args.target_file,
-                                  interactive=getattr(args, "interactive", False)))
+        res = S.do_review(cfg, str(doc), args.run_id, run.harness(), args.profile,
+                          args.stage, run.stream, args.dry_run, args.target_file,
+                          interactive=getattr(args, "interactive", False))
+        code = run.finish(res)
+        _note_unanchored(run, res)
+        return code
+    res = S.do_review(cfg, args.target, args.run_id, run.harness(), args.profile,
+                      args.stage, run.stream, args.dry_run, args.target_file,
+                      interactive=getattr(args, "interactive", False))
+    code = run.finish(res)
+    _note_unanchored(run, res)
+    return code
 
 
 def cmd_drift(run: Run) -> int:
@@ -915,6 +959,158 @@ def cmd_implement(run: Run) -> int:
     return flow_exit_code(out)
 
 
+def cmd_verify(run: Run) -> int:
+    """Run the `check:` of every ticked task and write the closing record (verification.md + verify.json)."""
+    from . import trace as T
+    from . import verify as V
+    from .workspace import parse_tasks
+    args, cfg = run.args, run.cfg
+    feat = _current_feature_or_error(run)
+    if feat is None:
+        return EXIT_ERROR
+    tasks_md = feat / "tasks.md"
+    tasks = parse_tasks(tasks_md)
+    if not tasks:
+        msg = f"{norm(tasks_md)} has no tasks (does it exist? run `speckfish tasks` first)"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return EXIT_ERROR
+    rid = S.ensure_run(cfg, args.run_id)
+    folder = V.evidence_dir(cfg.runs_dir, rid, feat.name)
+    entries: dict[str, dict] = {}
+    ticked = [t for t in tasks if t["done"]]
+    if any(t.get("check") for t in ticked):
+        print("speckfish verify runs the commands written in tasks.md:", file=sys.stderr)
+    for t in ticked:
+        after = None
+        if t.get("check"):
+            after = V.run_check(t["check"], cfg.root, cfg.verify_timeout)
+            V.write_log(folder, t["id"], "after", after)
+        entries[t["id"]] = V.entry(t, V.classify(t.get("check"), None, after), None, after, folder)
+    from . import decisions as D
+    report = T.trace(feat, tasks)
+    manual = [t["id"] for t in tasks if t.get("manual")]
+    queue = D.open_entries(feat)
+    blocking = [e for e in queue if e.tag == D.BLOCKING]
+    V.write_entries(folder, feat.name, entries, {"strict": bool(args.strict), "manual": manual, "trace": report,
+                                                  "decisions": [e.to_dict() for e in queue]})
+    md = V.write_markdown(folder, V.render_markdown(feat.name, ticked, entries, manual, report, args.strict,
+                                                    decisions=D.render_open(feat)))
+    counts: dict[str, int] = {}
+    for e in entries.values():
+        counts[e["state"]] = counts.get(e["state"], 0) + 1
+    bad = [i for i, e in entries.items()
+           if e["state"] == V.FAILING or (args.strict and e["state"] == V.VACUOUS)]
+    out = {"run_id": rid, "feature": feat.name, "ok": not bad and not blocking, "counts": counts, "failing": bad,
+           "manual": manual, "trace": report, "record": norm(md),
+           "decisions": [e.to_dict() for e in queue], "blocking": [e.id for e in blocking]}
+    lines = [f"{feat.name}: " + (", ".join(f"{n} {k}" for k, n in sorted(counts.items())) or "no ticked task")]
+    if bad:
+        lines.append(f"  failing: {', '.join(bad)}")
+    if manual:
+        lines.append(f"  [MANUAL] left for you: {', '.join(manual)}")
+    if blocking:
+        lines.append(f"  blocking decision(s) open: {', '.join(e.id for e in blocking)} "
+                     f"(`speckfish decide Qn --approve|--reject`)")
+    lines += ["  " + ln for ln in D.render_open(feat)]
+    lines += ["  " + ln for ln in T.render_lines(report)]
+    lines.append(f"  record: {norm(md)}")
+    run.emit(out, "\n".join(lines))
+    return EXIT_OK if out["ok"] else EXIT_BLOCKERS
+
+
+def cmd_findings(run: Run) -> int:
+    """List the ledger of review findings, measure its noise, or let a person close a finding."""
+    from . import ledger as L
+    args, cfg = run.args, run.cfg
+    if args.args:
+        if len(args.args) != 3 or args.args[0] != "outcome":
+            msg = "usage: speckfish findings outcome <id> <fixed|false|intentional|irrelevant>"
+            run.emit({"error": msg}, f"ERROR: {msg}")
+            return EXIT_ENV
+        err = L.set_outcome(cfg.root, args.args[1], args.args[2].lower())
+        if err:
+            run.emit({"error": err}, f"ERROR: {err}")
+            return EXIT_ENV
+        run.emit({"id": args.args[1].upper(), "outcome": args.args[2].lower()},
+                 f"{args.args[1].upper()} closed as {args.args[2].lower()}")
+        return EXIT_OK
+    feature = S.find_feature(cfg, args.feature).name if args.feature else None
+    if args.stats:
+        st = L.stats(cfg.root, feature)
+        lines = [f"findings: {st['findings']}  repeats: {st['repeats']}  unanchored: {st['unanchored']}",
+                 "outcomes: " + (", ".join(f"{k} {v}" for k, v in sorted(st["outcomes"].items())) or "none")]
+        if st["false_rate"] is not None:
+            lines.append(f"false findings: {st['false_rate']:.0%} of the ones a person judged")
+        lines += [f"rounds {scope}: {n}" for scope, n in sorted(st["rounds"].items())]
+        run.emit(st, "\n".join(lines))
+        return EXIT_OK
+    rows = L.view(cfg.root, feature)
+    lines = [f"{r['id']:<5} {r['scope']:<22} r{r['round']}  {r['state']:<14} "
+             f"{'' if r.get('anchored') else '[unanchored] '}{r['text'][:110]}" for r in rows]
+    run.emit({"findings": rows}, "\n".join(lines) or "(no findings recorded yet)")
+    return EXIT_OK
+
+
+def cmd_decide(run: Run) -> int:
+    """Record a person's decision on an open entry of the decision queue."""
+    import re
+
+    from . import decisions as D
+    from . import ledger as L
+    from .workspace import parse_tasks, set_task_marks
+    args, cfg = run.args, run.cfg
+    feat = S.find_feature(cfg, args.feature) if args.feature else None
+    if feat is None:
+        feat = S.current_feature(cfg)
+    found = D.find_open(cfg.root, feat, args.qid)
+    if found is None:
+        msg = f"no open entry {args.qid.upper()} in any decision-queue.md"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return EXIT_ERROR
+    feat, entry = found
+    closed = D.decide(feat, args.qid, bool(args.approve), args.note)
+    if closed is None:
+        msg = f"could not close {args.qid.upper()}"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return EXIT_ERROR
+    scope = re.search(r"\[([^\]\s]+/[^\]\s]+)\]", entry.scope)
+    if scope:                                   # a scope that did not converge: start its rounds again
+        L.settle_scope(cfg.root, scope.group(1), "intentional" if args.approve else None)
+    unticked: list[str] = []
+    tasks_md = feat / "tasks.md"
+    if args.reject and entry.tasks and tasks_md.exists():
+        done = {t["id"].upper() for t in parse_tasks(tasks_md) if t["done"]}
+        unticked = set_task_marks(tasks_md, {t: False for t in entry.tasks if t in done})
+    verb = "approved" if args.approve else "rejected"
+    run.emit({"id": entry.id, "feature": feat.name, "decision": verb, "unticked": unticked},
+             f"{feat.name} {entry.id} {verb}" + (f"; unticked {', '.join(unticked)} so they are redone" if unticked else ""))
+    return EXIT_OK
+
+
+def _note_unanchored(run: Run, res) -> None:
+    """Report only: blockers with no `file:line` or no failure scenario. It never changes the exit code."""
+    from . import ledger as L
+    texts = list(getattr(res, "blockers", None) or [])
+    loose = [t for t in texts if not L.is_anchored(t)]
+    if loose and not run.as_json:
+        print(f"note: {len(loose)} of {len(texts)} blocker(s) are unanchored (no file:line or no failure "
+              f"scenario): they may be worth a second look", file=sys.stderr)
+
+
+def cmd_risk(run: Run) -> int:
+    """Print the risk tier of the change (paths and added lines); never asks an agent."""
+    from . import risk as R
+    changes = R.diff_against(run.cfg.root, run.args.base)
+    if changes is None:
+        msg = "cannot read the change: is this a git repository?"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return EXIT_ERROR
+    risk = R.classify_diff(changes, R.extra_patterns(run.cfg))
+    out = {**risk.to_dict(), "base": run.args.base or "HEAD", "paths": sorted(changes)}
+    run.emit(out, R.render(risk) + ("" if changes else "\n  (no change)"))
+    return EXIT_OK
+
+
 def cmd_explore(run: Run) -> int:
     """brainstorm / draft."""
     args, cfg = run.args, run.cfg
@@ -964,7 +1160,8 @@ def cmd_config(run: Run) -> int:
         key, value = args.set.split("=", 1)
         key = key.strip()
         allowed = {"harness", "model", "profile", "egm_root", "specify", "language", "fallback",
-                   "permissions", "unsafe", "env_allowlist", "keep_runs", "fullscreen", "require_tools", "skip_tools"}
+                   "permissions", "unsafe", "env_allowlist", "keep_runs", "fullscreen", "require_tools", "skip_tools",
+                   "verify", "verify_timeout", "risk_paths"}
         if key.startswith("timeout."):
             step = key.split(".", 1)[1]
             if not value.strip().isdigit():
@@ -987,6 +1184,16 @@ def cmd_config(run: Run) -> int:
         if key == "permissions" and value not in ("scoped", "open"):
             run.emit({"error": "permissions must be scoped or open"}, "ERROR: permissions must be scoped or open")
             return EXIT_ENV
+        if key == "verify_timeout":
+            if not value.isdigit() or int(value) < 1:
+                run.emit({"error": "verify_timeout must be a number of seconds"},
+                         "ERROR: verify_timeout must be a number of seconds (1 or more)")
+                return EXIT_ENV
+            cfg.verify_timeout = int(value)
+            path = cfg.save()
+            run.emit({"saved": norm(path), key: cfg.verify_timeout},
+                     f"saved {key}={cfg.verify_timeout} → {norm(path)}")
+            return EXIT_OK
         if key == "keep_runs":
             if not value.isdigit():
                 run.emit({"error": "keep_runs must be a number"}, "ERROR: keep_runs must be a number (0 = never delete)")
@@ -995,7 +1202,7 @@ def cmd_config(run: Run) -> int:
             path = cfg.save()
             run.emit({"saved": norm(path), key: cfg.keep_runs}, f"saved {key}={cfg.keep_runs} → {norm(path)}")
             return EXIT_OK
-        if key in ("unsafe", "fullscreen"):
+        if key in ("unsafe", "fullscreen", "verify"):
             if value.lower() not in ("true", "false", "1", "0", "yes", "no", "on", "off"):
                 run.emit({"error": f"{key} must be true or false"}, f"ERROR: {key} must be true or false")
                 return EXIT_ENV
@@ -1069,8 +1276,11 @@ def cmd_report(run: Run) -> int:
     main_reports = [m for m in mds if "consolidated" in m.name.lower()]
     chosen = (main_reports or mds)[0]
     text = chosen.read_text(encoding="utf-8", errors="replace")
+    from . import decisions as D
+    queue = [(f.name, e) for f in S.features_with_spec(cfg) for e in D.open_entries(f)]
     if run.as_json:
-        emit({"run_id": target.name, "report": norm(chosen), "text": text}, True, "")
+        emit({"run_id": target.name, "report": norm(chosen), "text": text,
+              "decisions": [{"feature": n, **e.to_dict()} for n, e in queue]}, True, "")
         return EXIT_OK
     body = text.splitlines()
     shown = body if args.full else body[: args.lines]
@@ -1078,6 +1288,10 @@ def cmd_report(run: Run) -> int:
     if not args.full and len(body) > len(shown):
         print(f"\n… {len(body) - len(shown)} more line(s): {_rel(norm(chosen), run.root)}")
         print("  use `speckfish report --full` to print everything")
+    if queue:
+        print("\nOpen decisions (`speckfish decide Qn --approve|--reject`):")
+        for name, e in queue:
+            print(f"  {name} {e.id} [{e.tag}] {e.text}")
     return EXIT_OK
 
 
@@ -1137,6 +1351,9 @@ def flow_summary(out: dict) -> str:
                 lines += _said("reconcile said", failed[-1].get("reconcile_message"))
         elif feat.get("reason"):
             lines.append(f"  {feat['reason']}")
+    if out.get("blocking"):
+        lines.append("blocking decision(s) open: " + ", ".join(f"{f} {' '.join(q)}" for f, q in out["blocking"].items())
+                     + "  (`speckfish decide Qn --approve|--reject`)")
     if out.get("spent"):
         cap = f" of {out['budget']:g}" if out.get("budget") else ""
         lines.append(f"spent {out['spent']}{cap}")
@@ -1146,9 +1363,9 @@ def flow_summary(out: dict) -> str:
 
 
 def flow_exit_code(out: dict) -> int:
-    """0 clean · 1 blockers left after the rounds · 2 a step failed · 3 quota/auth/budget/blocked."""
+    """0 clean · 1 blockers left after the rounds (or a blocking decision open) · 2 a step failed · 3 quota/auth/budget/blocked."""
     if out.get("ok"):
-        return EXIT_OK
+        return EXIT_BLOCKERS if out.get("blocking") else EXIT_OK
     feats = list((out.get("features") or {}).values())
     if any(f.get("error_kind") in ("quota", "auth", "blocked") or f.get("stopped") in ("budget", "blocked")
            for f in feats):
@@ -1288,6 +1505,8 @@ def status_summary(rows: list[dict], spent: dict[str, float]) -> str:
         lines.append(f"{r['name']:<34} [{arts}]  tasks {tasks:<7} review: {review}")
         if r.get("tasks_manual"):
             lines.append(f"  yours to do (marked [MANUAL]): {', '.join(r['tasks_manual'])}")
+        for d in r.get("decisions") or []:
+            lines.append(f"  open {d['id']} [{d['kind']}] {d['text'][:110]}")
         nxt = r["next"]
         lines.append(f"  next: {nxt['why']}" + (f"  ->  {nxt['command']}" if nxt["command"] else ""))
     if spent:
@@ -1338,7 +1557,7 @@ HANDLERS = {
     "features": cmd_features, "config": cmd_config, "runs": cmd_runs, "report": cmd_report,
     "show": cmd_show, "brainstorm": cmd_explore, "draft": cmd_explore,
     **{name: cmd_skill for name in SKILL_SPECS},
-    "implement": cmd_implement,
+    "implement": cmd_implement, "verify": cmd_verify, "risk": cmd_risk, "findings": cmd_findings, "decide": cmd_decide,
 }
 
 
@@ -1372,6 +1591,14 @@ def main(argv: list[str] | None = None) -> int:
         cfg.model = args.model
     if getattr(args, "unsafe", False):
         cfg.unsafe = True
+    if getattr(args, "strict", False):
+        cfg.verify_strict = True
+        if args.cmd != "verify":
+            cfg.verify = True                  # `implement --strict` means `--verify` with the strict reading
+    if getattr(args, "verify", False):
+        cfg.verify = True
+    if getattr(args, "review_chunks", False):
+        cfg.review_chunks = True
     from . import prompts as _prompts
     _prompts.ALLOW_OUTSIDE_ROOT = bool(getattr(args, "allow_outside_root", False))
     if not getattr(args, "fallback", None) and cfg.fallback:

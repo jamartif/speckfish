@@ -333,6 +333,76 @@ implements once more. `--budget` stops before the next step once that much was s
 - Before `implement` starts, the project's build tools are checked (from the project's files and from the stack in the feature's `plan.md`: `gradlew`/Kotlin → java, `package.json` → node, `Cargo.toml` → cargo, `go.mod`, `*.csproj`, `pom.xml`…). Add your own with `speckfish config require_tools "java,adb"`; `config skip_tools=node` leaves out one it got wrong for the project; `SPECKFISH_SKIP_TOOL_CHECK=1` turns the check off.
 - Each Spec Kit step checks that the agent in use has its skills in the project (`speckfish doctor` shows which agents do); if not, it tells you to run `speckfish init --integration <agent>`. `SPECKFISH_SKIP_SKILL_CHECK=1` turns the check off.
 
+### Done means evidence: `check:` and `speckfish verify`
+
+A ticked `- [x]` only says the agent believes it is done. A task can carry a command that proves it, on its line or on an indented line right below it:
+
+```markdown
+- [ ] T012 [P] [US1] Add the login route in src/auth.py check: `pytest tests/test_auth.py::test_login`
+- [ ] T013 [US1] Reject a wrong password
+  check: `pytest tests/test_auth.py::test_bad_password`
+```
+
+speckfish runs these itself (no agent), from the project root, and classifies each task:
+
+| State | Meaning | Counts as done |
+|---|---|---|
+| `proven` | failed before the chunk, passes after it | yes |
+| `passing` | passes now, nothing measured before (a stand-alone `verify`) | yes |
+| `vacuous` | it already passed before the work: it proves nothing | warning (a failure with `--strict`) |
+| `failing` | non-zero exit, timeout or a command that does not exist | no: the box is unticked |
+| `not-run` | the task has no check | not verified |
+
+- `speckfish implement --verify` (also `go --implement --verify`, or `config verify=true`) measures the checks before a chunk and after it, and unticks only the checkbox of a ticked task whose check fails; the loop sends it again and the usual stall detection stops it if nothing advances. It is opt-in because it runs commands written in `tasks.md`: each one is printed before it runs. `config verify_timeout=<seconds>` (default 300) bounds each command.
+- `speckfish verify [--feature X] [--strict]` runs the checks of every ticked task and writes `verification.md` and `verify.json` under `.speckfish/runs/<id>/artifacts/verify-<feature>/`, with one log per task, the `[MANUAL]` and `not-run` tasks and a traceability report (spec ids `FR-xxx`, `SC-xxx`, `User Story N` against the ids the tasks cite; it never blocks). It does not edit `tasks.md`. Exit `0` when nothing failed, `1` when a check failed (or was vacuous with `--strict`), `2` without a `tasks.md`.
+
+### Risk, decided by the change
+
+`speckfish risk [--base REF] [--json]` classifies what changed (the uncommitted work, or everything since `REF`) without asking an agent:
+
+| Tier | What it touches | Consequence |
+|---|---|---|
+| 0 | only docs and text (`*.md`, `docs/`, `*.txt`) | no review |
+| 1 | ordinary code | one fresh-context review of the chunk (`implement --review-chunks`) |
+| 2 | auth, sessions, passwords, payments, migrations, CI (`.github/workflows`), secrets and `.env`, deployment | a review and a `blocking` entry in the decision queue |
+
+The tier comes from the changed paths and from the added lines, so password hashing, session cookies, token signing or a secret assigned in `src/app.py` are tier 2 too. Names are matched as whole words (`auth_service.py` is auth, `author.py` is not) and test files are tier 1. Nothing the prompt or the agent says can lower a tier; `config risk_paths="src/legacy/*,ledger/"` (comma list) can only add tier-2 patterns.
+
+### A review that converges: the findings ledger
+
+Every blocker a design review reports is recorded in `.speckfish/ledger.jsonl` (append-only). Per scope (`<feature>/doc` for `revise`, `<feature>/<chunk>` for chunk reviews):
+
+- **At most 3 review rounds.** The next one is refused and the scope is parked instead of iterating again. It replaces the loose counter `advance` used (`--max-rounds` still caps it lower).
+- **No repeats.** A finding is the same as a registered one when it names the same file and shares at least 50 % of its words (Jaccard), or is of the same class and shares at least 20 %. A repeat is not sent to the agent that fixes again; if every blocker of a round is a repeat, nothing is sent and the scope stops.
+- **Outcomes.** A finding that is gone in the next round is closed as `fixed` by itself. You can close others: `speckfish findings outcome F3 false|intentional|irrelevant|fixed`; a finding closed that way is not a blocker any more when it comes back.
+- **Unanchored blockers** (no `file:line`, or no failure scenario) are marked in the output of `review` and `findings`. This only informs: the exit code of `review` is unchanged.
+- `speckfish findings [--feature X] [--stats]` lists them and measures the noise (repeats, false findings, rounds per scope).
+
+### Park, do not block: the decision queue
+
+`specs/<feature>/decision-queue.md` holds what needs a person, one line per entry (ids `Q1`, `Q2`... are never renumbered or reused):
+
+```markdown
+- [blocking] Q3 — <what has to be decided>, <evidence (path)>, <task or scope>
+- [review-after] Q4 — <assumption taken>, <where it is recorded>, <task or scope>
+```
+
+- **`blocking`**: a design review that did not settle in 3 rounds, a task the agent reported as `BLOCKED:` and (with `implement --review-chunks`) a chunk of risk tier 2. Its tasks are parked: the implement loop skips them and carries on with the independent ones. A parked task is not sent again until the entry is closed.
+- **`review-after`**: the defaults `clarify` assumed (its `questions.md`) and checks that were `vacuous`. They stop nothing; they show up in `status`, `report` and `verification.md`.
+- Only a person closes an entry: `speckfish decide Q3 --approve|--reject ["note"] [--feature X]` rewrites the line as `[approved]` or `[rejected]` with the note and the date. `--approve` on a design that did not settle accepts the remaining findings; `--reject` gives it three fresh rounds and unticks the entry's ticked tasks so they are redone.
+- An agent step that edits, creates or deletes a `decision-queue.md` fails and the file is put back (the files are compared before and after the step).
+- `speckfish verify` and `speckfish go` exit `1` while a `blocking` entry is open (`review-after` never changes an exit code).
+
+### A fresh-context review of each chunk: `implement --review-chunks`
+
+Off by default (with it off, `implement` behaves exactly as before). With it (also `go --implement --review-chunks` and `next`), each chunk is classified by what it changed (see Risk above) and then:
+
+- **Tier 0** (docs only): no review.
+- **Tier 1**: one EGM review with a clean context. The diff of the chunk is written to the run (`artifacts/chunks-<feature>/chunk-<n>.diff`, never pasted into the prompt) and reviewed against `spec.md` and the chunk's tasks and checks. The reviewer is asked for what is **missing**, what is **extra** (behaviour no requirement or task asked for is always a finding) and what was **misunderstood**, plus code quality; its brief never says what to leave out or why the code is the way it is.
+- **Tier 2**: the same review, and a `blocking` entry in the decision queue that parks the chunk's tasks until you `decide`.
+
+The blockers go to the findings ledger. If there are any, a fix pass gets only the ones not sent before and the next review covers only the new diff (`chunk-<n>-r2.diff`). After the third round without convergence the chunk is parked as a `blocking` entry. A review that cannot run (quota, error) is noted as a `review-after` entry and does not fail the chunk. The fix pass is not followed by a new `--verify` run: run `speckfish verify` after it.
+
 ### Step by step
 
 ```bash
@@ -448,7 +518,11 @@ Global flags accepted by every command (before or after the subcommand):
 
 | Command | Options | What it does |
 |---|---|---|
-| `implement` | `--feature` · `--yes` | writes code and tests (one feature, gated on purpose) |
+| `implement` | `--feature` · `--yes` · `--verify` · `--strict` · `--review-chunks` | writes code and tests (one feature, gated on purpose); with `--verify` runs each task's `check:` and unticks the ones that fail; with `--review-chunks` reviews each chunk's diff by risk tier |
+| `verify` | `--feature` · `--strict` | runs the `check:` of every ticked task, writes `verification.md` + `verify.json` (exit 0 clean, 1 failing, 2 no `tasks.md`) |
+| `decide <Qn>` | `--approve` · `--reject` · `[note]` · `--feature` | closes an entry of the decision queue with your decision, note and the date |
+| `findings` | `--feature` · `--stats` · `outcome <id> <outcome>` | the findings ledger: list, noise statistics, close a finding as `fixed`, `false`, `intentional` or `irrelevant` |
+| `risk` | `--base REF` · `--json` | risk tier (0 docs, 1 code, 2 sensitive) of the change, with the paths that raise it; deterministic, no agent |
 
 ### A complete worked example
 
@@ -953,6 +1027,9 @@ $ speckfish review --interactive
 | `env_allowlist` | — | `NAME,PREFIX_*`: the only variables the agent inherits (plus what it needs to start and its provider's) |
 | `keep_runs` | `50` | old run folders deleted after each command (`0` = never); a run `status` or `report` still needs is kept |
 | `fullscreen` | `true` | the console takes the whole terminal |
+| `verify` | `false` | `implement` runs each task's `check:` and unticks the tasks whose check fails (same as `--verify`) |
+| `verify_timeout` | `300` | seconds a `check:` command may run before it counts as failing |
+| `risk_paths` | — | comma list of extra path patterns (`src/legacy/*,ledger/`) that make a change risk tier 2; it can only raise a tier |
 | `egm_root` · `specify` · `timeout.<step>` | | where EGM is, how to run Spec Kit, per-step timeouts in seconds |
 
 | Variable | What it does |

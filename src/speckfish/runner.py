@@ -15,7 +15,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import proctree
+from . import decisions, proctree
 from .config import Config, agent_env, env_number, is_windows, norm
 from .harnesses import Harness, StepInvocation
 from .registry import missing_output
@@ -661,6 +661,7 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
         return StepResult(step=step, kind=kind, ok=True, exit_code=0, duration_s=0.0,
                           log=shown, artifact_dir=norm(artifact_dir), error="dry-run")
     started_at = datetime.now().isoformat(timespec="seconds")
+    queues = decisions.snapshot(Path(cwd))         # only a person closes a decision: an agent must not touch them
     is_implement = kind == "implement"
     before_tasks = task_progress(Path(cwd)) if is_implement else None
     before_git = git_snapshot(Path(cwd)) if is_implement else None
@@ -717,6 +718,12 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
         else:
             res.error = (f"the agent wrote nothing for {idle_limit}s yet stayed alive; stopped it and "
                          f"kept what it had already written")
+    touched = decisions.restore_changed(Path(cwd), queues)
+    if touched:
+        res.ok = False
+        res.error = ("the agent edited the decision queue (" + ", ".join(Path(t).parent.name + "/" + Path(t).name
+                                                                        for t in touched)
+                     + "); it was put back. Only `speckfish decide` closes an entry")
     # keyed by label: a batch runs `plan` once per feature and each needs its own entry
     record_state(cfg, run_dir, run_id, res, label, harness, started_at)
     with contextlib.suppress(Exception):          # metadata must never fail a step that already ran

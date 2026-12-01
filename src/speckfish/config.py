@@ -113,8 +113,13 @@ class Config:
     unsafe: bool = False          # allow an agent that runs with no sandbox (codex): from ~/.speckfish, --unsafe or env
     unsafe_in_repo: bool = field(default=False, repr=False)         # runtime only: the repo's config asked for it
     keep_runs: int = 50           # old run folders deleted after each command (0 = never)
+    verify: bool = False          # implement runs each task's `check:` itself and unticks the ones that fail
+    verify_timeout: int = 300     # seconds one `check:` command may run before it counts as failing
+    verify_strict: bool = field(default=False, repr=False)          # runtime only (`--strict`): vacuous checks fail
+    review_chunks: bool = field(default=False, repr=False)          # runtime only (`--review-chunks`): review each chunk
     fullscreen: bool = True       # the console takes the whole terminal (alternate screen)
     skip_tools: str = ""          # comma list of detected tools to leave out of the check (a false positive)
+    risk_paths: str = ""          # comma list of extra path patterns that make a change risk tier 2 (never lowers one)
     require_tools: str = ""       # comma list of commands `implement` needs on PATH, besides the detected ones
     env_allowlist: str = ""       # comma list (NAME or PREFIX_*): the only variables the agent inherits
     egm_root_from_env: bool = field(default=False, repr=False)      # runtime only, never saved
@@ -146,7 +151,7 @@ class Config:
             if int(data.get("schema") or 1) < cls.SCHEMA:
                 data.pop("timeouts", None)
             for k in ("harness", "egm_root", "specify", "model", "profile", "language", "fallback",
-                  "permissions", "env_allowlist", "fullscreen", "require_tools", "skip_tools"):
+                  "permissions", "env_allowlist", "fullscreen", "require_tools", "skip_tools", "risk_paths"):
                 if k in data:
                     setattr(cfg, k, data[k])
             cfg.unsafe_in_repo = data.get("unsafe") is True          # read, never obeyed
@@ -154,6 +159,11 @@ class Config:
                 cfg.model = ""                                       # a repo cannot slip an option in here
             if isinstance(data.get("keep_runs"), int) and data["keep_runs"] >= 0:
                 cfg.keep_runs = data["keep_runs"]
+            if isinstance(data.get("verify"), bool):
+                cfg.verify = data["verify"]
+            if isinstance(data.get("verify_timeout"), int) and not isinstance(data["verify_timeout"], bool) \
+                    and data["verify_timeout"] > 0:
+                cfg.verify_timeout = data["verify_timeout"]
             for k in ("timeouts", "budgets"):
                 if k in data:
                     merged = dict(getattr(cfg, k))
@@ -179,6 +189,8 @@ class Config:
         data.pop("egm_root_from_env", None)
         data.pop("unsafe", None)                 # consent lives in ~/.speckfish, not in a file that gets cloned
         data.pop("unsafe_in_repo", None)
+        data.pop("verify_strict", None)
+        data.pop("review_chunks", None)
         data["schema"] = self.SCHEMA
         # never write a default back: a stored default would outlive a better one in a later build
         if data.get("timeouts") == DEFAULTS["timeouts"]:

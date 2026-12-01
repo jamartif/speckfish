@@ -157,6 +157,8 @@ STEPS: dict[str, StepSpec] = dict([
     _spec("revise", requires=("plan.md|spec.md",)),
     # ticks the tasks an implement chunk finished but did not mark: reads code, writes only tasks.md
     _spec("reconcile", requires=("tasks.md",)),
+    # speckfish asks the agent to fix what a chunk review found (implement --review-chunks): no task ticks
+    _spec("fix", requires=("tasks.md",), timeout_key="implement", tools="code"),
     _spec("implement", requires=("tasks.md",), validate=validate_implement, destructive=True,
           tools="code"),
     _spec("drift", requires=("spec.md",), schema="drift", validate=validate_drift, reports=True,

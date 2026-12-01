@@ -8,11 +8,16 @@ from __future__ import annotations
 import contextlib
 import json
 import re
+import sys
 from datetime import datetime
 from pathlib import Path
 
+from . import decisions as D
+from . import ledger as L
 from . import prompts, toolchain
+from . import risk as RK
 from . import steps as S
+from . import verify as V
 from .config import Config, find_report, norm, parse_consolidated
 from .runner import StepResult, run_step
 from .store import read_json_cached, write_json_atomic
@@ -24,6 +29,7 @@ from .workspace import (
     next_chunk,
     open_manual,
     parse_tasks,
+    set_task_marks,
 )
 
 _MARKS = re.compile(r"\[[ xX]\]")
@@ -132,7 +138,11 @@ def _ok_record(entry: dict | None) -> dict | None:
     return entry if entry and entry.get("status") == "ok" else None
 
 
-def _review_counts(review: dict | None) -> tuple[int, int]:
+def doc_scope(feature: str) -> str:
+    return f"{feature}/doc"
+
+
+def _review_counts(review: dict | None, cfg: Config | None = None, feature: str = "") -> tuple[int, int]:
     """(blockers, majors) of a recorded review, read again from its consolidated report.
 
     The counts saved in `state.json` come from the parser of the speckfish that ran the review; a
@@ -146,8 +156,12 @@ def _review_counts(review: dict | None) -> tuple[int, int]:
         report = find_report(Path(art), "consolidated_review_report.md")
         if report is not None:
             parsed = parse_consolidated(report)
-            blockers = max(blockers, len(parsed.get("blockers") or []))
+            texts = parsed.get("blockers") or []
+            blockers = max(blockers, len(texts))
             majors = max(majors, int(parsed.get("majors") or 0))
+            if cfg is not None and texts:
+                # a finding a person closed (false, intentional, irrelevant) is not a blocker any more
+                blockers = max(0, blockers - len(L.suppressed(cfg.root, doc_scope(feature), texts)))
     return blockers, majors
 
 
@@ -155,15 +169,19 @@ def feature_state(cfg: Config, feature: Path) -> dict:
     name = feature.name
     tasks = parse_tasks(feature / "tasks.md")
     done, total = sum(1 for t in tasks if t["done"]), len(tasks)
+    parked = D.parked_ids(feature)                          # an open `blocking` decision parks its tasks
     review = latest_record(cfg, "review", name)
     current = review_is_current(feature, review)           # stats the documents: once, not twice
-    blockers, majors = _review_counts(review) if current else (None, None)
+    blockers, majors = _review_counts(review, cfg, name) if current else (None, None)
     return {
         "name": name, "path": norm(feature),
         "spec": (feature / "spec.md").exists(), "plan": (feature / "plan.md").exists(),
         "tasks": (feature / "tasks.md").exists(),
         "tasks_done": done, "tasks_total": total,
-        "tasks_pending": len(next_chunk(tasks, 0)),      # what the agent can still do
+        "tasks_pending": len(next_chunk(tasks, 0, parked)),      # what the agent can still do
+        "tasks_parked": [t["id"] for t in tasks if not t["done"] and not t.get("manual")
+                         and t["id"].upper() in parked],
+        "decisions": [e.to_dict() for e in D.open_entries(feature)],
         "tasks_manual": open_manual(tasks),              # what is left for a person
         "review": review, "review_current": current,
         "blockers": blockers, "majors": majors,
@@ -201,6 +219,9 @@ def next_step(cfg: Config, feature: Path, implement: bool = False, analyze: bool
     pending = st["tasks_pending"] if "tasks_pending" in st else st["tasks_total"] - st["tasks_done"]
     if st["tasks_total"] and pending > 0:
         return "implement", f"{pending} task(s) pending"
+    if st.get("tasks_parked"):
+        return None, (f"{len(st['tasks_parked'])} task(s) parked in decision-queue.md "
+                      f"({', '.join(st['tasks_parked'])}): `speckfish decide Qn --approve|--reject`")
     if drift and not st["drift"]:
         return "drift", "code written; compare it with the design"
     manual = st.get("tasks_manual") or []
@@ -245,12 +266,18 @@ def review_report_for(cfg: Config, feature: str) -> Path | None:
     return max(hits, key=lambda p: p.stat().st_mtime) if hits else None
 
 
-def revise_prompt(feature: Path, report: Path, majors: bool = False) -> str:
+def revise_prompt(feature: Path, report: Path, majors: bool = False, findings: list[str] | None = None) -> str:
     scope = "every Blocker and every Major" if majors else "every Blocker"
+    fix = f"fix {scope} it lists. "
+    if findings is not None:
+        # the ledger sent the others in an earlier round: they are not asked for again
+        listing = "\n".join(f"- {t}" for t in findings)
+        fix = (f"fix exactly these Blocker findings from it{' and every Major' if majors else ''}; an earlier "
+               f"round already handled the other findings of the report, leave them alone:\n{listing}\n\n")
     return (
         f"Revise the design documents of the feature in {norm(feature)} so that the findings of a "
         f"review are resolved.\n\n"
-        f"Read the consolidated review report at {norm(report)} and fix {scope} it lists. Edit only "
+        f"Read the consolidated review report at {norm(report)} and {fix}Edit only "
         f"the documents of that feature folder (spec.md, plan.md, tasks.md, research.md, "
         f"data-model.md, contracts/). Do not write source code and do not edit the report.\n\n"
         f"{prompts.NO_QUESTIONS} Where a finding needs a decision, take the most conservative option "
@@ -284,14 +311,18 @@ def unique_label(cfg: Config, rid: str, base: str) -> str:
 
 
 def do_revise(cfg: Config, feature: Path, rid: str, harness, majors: bool = False,
-              stream: bool = True, dry_run: bool = False, report: Path | None = None) -> StepResult:
-    """One fix pass over the feature's documents; `report` overrides the recorded review's report."""
+              stream: bool = True, dry_run: bool = False, report: Path | None = None,
+              findings: list[str] | None = None) -> StepResult:
+    """One fix pass over the feature's documents; `report` overrides the recorded review's report.
+
+    `findings` (from the ledger) are the blockers not sent in an earlier round: only those are asked for.
+    """
     report = report or review_report_for(cfg, feature.name)
     label = unique_label(cfg, rid, f"revise-{feature.name}")
     if report is None:
         return StepResult(step=label, kind="revise", ok=False, exit_code=2, duration_s=0.0,
                           error=f"no review report for {feature.name}: run `speckfish review` first")
-    prompt = S.with_language(revise_prompt(feature, report, majors), cfg)
+    prompt = S.with_language(revise_prompt(feature, report, majors, findings), cfg)
     before = _snapshot(feature)
     res = run_step(cfg, harness, label, prompt, cfg.root, rid, cfg.egm_path(), kind="revise",
                    stream=stream, dry_run=dry_run)
@@ -337,17 +368,75 @@ def _unticked(feature: Path, ids: list[str]) -> list[dict]:
     return [t for t in parse_tasks(feature / "tasks.md") if t["id"] in ids and not t["done"]]
 
 
+def _measure(cfg: Config, tasks: list[dict], phase: str, folder) -> dict:
+    """Run the `check:` of each task and keep its log (`<task>.<phase>.log`). {task id: CheckResult}."""
+    out = {}
+    for t in tasks:
+        if t.get("check"):
+            print(f"verify ({phase}) {t['id']}", file=sys.stderr, flush=True)
+            out[t["id"]] = V.run_check(t["check"], cfg.root, cfg.verify_timeout)
+            V.write_log(folder, t["id"], phase, out[t["id"]])
+    return out
+
+
+def _verify_chunk(cfg: Config, feature: Path, rid: str, ids: list[str], before: dict) -> tuple[list[str], str]:
+    """After a chunk: run the checks of its ticked tasks, untick the ones that fail. (unticked ids, note)."""
+    tasks_md = feature / "tasks.md"
+    done = [t for t in parse_tasks(tasks_md) if t["id"] in ids and t["done"] and t.get("check")]
+    if not done:
+        return [], ""
+    folder = V.evidence_dir(cfg.runs_dir, rid, feature.name)
+    after = _measure(cfg, done, "after", folder)
+    strict = bool(getattr(cfg, "verify_strict", False))
+    failed, notes = [], []
+    for t in done:
+        state = V.classify(t["check"], before.get(t["id"]), after.get(t["id"]))
+        V.record_entry(folder, feature.name, t, state, before.get(t["id"]), after.get(t["id"]))
+        if not V.counts_as_done(state, strict):
+            failed.append(t["id"])
+        if state == V.VACUOUS:
+            D.add(feature, D.REVIEW_AFTER, f"the check of {t['id']} already passed before the work, so it "
+                  f"proves nothing", _rel(cfg, folder / f"{V._safe(t['id'])}.before.log"), t["id"])
+        notes.append(f"{t['id']} {state}")
+    if failed:
+        set_task_marks(tasks_md, {i: False for i in failed})
+    note = "  [verify: " + ", ".join(notes) + (f"; unticked {', '.join(failed)}" if failed else "") + "]"
+    return failed, note
+
+
 def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
+                       stream: bool = True, dry_run: bool = False,
+                       skip: frozenset[str] = frozenset()) -> StepResult:
+    """Implement the next `chunk` pending tasks; with `--review-chunks`, then review what they changed."""
+    if not getattr(cfg, "review_chunks", False) or dry_run:
+        return _implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run, skip)
+    if getattr(harness, "slash_commands", False) and not cfg.egm_path():
+        raise SystemExit("--review-chunks needs EGM: run `speckfish init` or set egm_root in .speckfish/config.json")
+    base = RK.capture(cfg.root)
+    res = _implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run, skip)
+    if not res.ok or not getattr(res, "sent_ids", None):
+        return res
+    if base is None:
+        res.verdict += "  [review-chunks: not a git repository, nothing to compare]"
+        return res
+    return _review_chunk(cfg, feature, rid, harness, res, base, stream)
+
+
+def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
                        stream: bool = True, dry_run: bool = False,
                        skip: frozenset[str] = frozenset()) -> StepResult:
     """Implement the next `chunk` pending tasks, then make sure the ones that got done are ticked."""
     name = feature.name
-    tasks = next_chunk(parse_tasks(feature / "tasks.md"), chunk, skip)
+    tasks = next_chunk(parse_tasks(feature / "tasks.md"), chunk, frozenset(skip) | D.parked_ids(feature))
     label = unique_label(cfg, rid, f"implement-{name}")
     if not tasks:
         return StepResult(step=label, kind="implement", ok=True, exit_code=0, duration_s=0.0,
                           verdict="no pending task")
     ids = [t["id"] for t in tasks]
+    verify_on = bool(getattr(cfg, "verify", False)) and not dry_run
+    before: dict = {}
+    if verify_on:                       # the red measurement: what each check says before the agent starts
+        before = _measure(cfg, tasks, "before", V.evidence_dir(cfg.runs_dir, rid, name))
     res = S.do_skill(cfg, "implement", chunk_args(tasks), rid, harness, stream, dry_run,
                      feature=name, step_name=label)
     res.sent_ids = [i.upper() for i in ids]        # what THIS call was given: a fallback agent gets its own set
@@ -378,14 +467,21 @@ def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int
         reconciled_ids = newly
         left = _unticked(feature, ids)
         recovered = True
+    unticked_by_verify: list[str] = []
+    verify_note = ""
+    if verify_on:
+        unticked_by_verify, verify_note = _verify_chunk(cfg, feature, rid, ids, before)
+        left = _unticked(feature, ids)
     ticked = len(ids) - len(left)
     res.tasks_done, res.tasks_total = count_tasks(feature / "tasks.md")
     res.verdict = f"{ticked}/{len(ids)} of this chunk ticked  ({res.tasks_done}/{res.tasks_total} overall)"
     if reconciled_ids:
         res.verdict += "  [reconcile ticked: " + ", ".join(reconciled_ids) + "]"
+    res.verdict += verify_note
     if recovered and ticked and stuck_on_ticks and res.exit_code == 0:
         res.ok, res.error = True, ""          # only the missing ticks failed it, and the reconcile fixed that
-    elif not ticked and res.ok:
+    elif not ticked and res.ok and not unticked_by_verify:
+        # (a chunk the checks unticked is not "ticked nothing": it goes round again, and the stall rule stops it)
         res.ok = False
         res.error = (f"none of the {len(ids)} task(s) of this chunk got ticked, "
                      f"even after checking the code against them")
@@ -397,6 +493,114 @@ def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int
     return res
 
 
+# ---------------- one fresh-context review per chunk (implement --review-chunks, PLAN.md 5.4) ----------------
+
+_BOOKKEEPING = {"tasks.md", D.QUEUE}         # what speckfish itself keeps up to date is not part of the change
+_MAX_DIFF = 1_500_000
+
+
+def _chunk_changes(base: RK.Baseline) -> dict | None:
+    changes = RK.diff_since(base)
+    if changes is None:
+        return None
+    return {p: c for p, c in changes.items() if Path(p).name not in _BOOKKEEPING}
+
+
+def _write_diff(path: Path, changes: dict) -> Path:
+    from .store import write_text_atomic
+    text = "".join(c["diff"] for _, c in sorted(changes.items()))
+    if len(text) > _MAX_DIFF:
+        text = text[:_MAX_DIFF] + "\n[diff truncated]\n"
+    write_text_atomic(path, text)
+    return path
+
+
+def _chunk_number(folder: Path) -> int:
+    used = [int(m.group(1)) for p in folder.glob("chunk-*.diff") if (m := re.fullmatch(r"chunk-(\d+)\.diff", p.name))]
+    return max(used, default=0) + 1
+
+
+def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult, base: RK.Baseline,
+                  stream: bool) -> StepResult:
+    """Classify what the chunk changed (5.1) and review it as that tier says; the findings go to the ledger.
+
+    Tier 0: nothing. Tier 1: one review, and a fix pass with only the findings not seen before, up to the
+    ledger's three rounds (from round 2 only the new diff is reviewed). Tier 2: the same, and a `blocking`
+    entry that parks the chunk's tasks for a person.
+    """
+    name = feature.name
+    changes = _chunk_changes(base)
+    if changes is None:
+        res.verdict += "  [review-chunks: could not read the change]"
+        return res
+    risk = RK.classify_diff(changes, RK.extra_patterns(cfg))
+    if risk.tier == RK.DOC:
+        res.verdict += "  [risk 0: docs only, not reviewed]"
+        return res
+    ids = [i.upper() for i in res.sent_ids]
+    tasks = [t for t in parse_tasks(feature / "tasks.md") if t["id"].upper() in ids]
+    folder = cfg.runs_dir / rid / "artifacts" / f"chunks-{name}"
+    folder.mkdir(parents=True, exist_ok=True)
+    n = _chunk_number(folder)
+    scope = f"{name}/chunk-{n}"
+    where = f"{' '.join(ids)} [{scope}]"
+    notes = [f"risk {risk.tier}"]
+    egm = cfg.egm_path()
+    spent = float(res.cost or 0)
+
+    def park(why: str, evidence: Path) -> None:
+        q = D.add(feature, D.BLOCKING, f"the chunk {' '.join(ids)} needs a decision: {why}", _rel(cfg, evidence), where)
+        notes.append(f"parked as {q.id}")
+
+    first_diff = _write_diff(folder / f"chunk-{n}.diff", changes)
+    if risk.tier == RK.SENSITIVE:
+        why = "; ".join(f"{r['path']}: {r['why']}" for r in risk.reasons[:3])
+        park(f"sensitive change (risk tier 2: {why})", first_diff)
+    current, round_no, diff_path = changes, 1, first_diff
+    while True:
+        if round_no > 1:
+            diff_path = _write_diff(folder / f"chunk-{n}-r{round_no}.diff", current)
+        brief = folder / f"chunk-{n}-r{round_no}.brief.md" if round_no > 1 else folder / f"chunk-{n}.brief.md"
+        from .store import write_text_atomic
+        write_text_atomic(brief, prompts.chunk_brief(feature / "spec.md", diff_path, tasks))
+        label = unique_label(cfg, rid, f"chunk-review-{name}-{n}-{round_no}")
+        prompt = S.with_language(prompts.chunk_review_prompt(
+            harness.name, bool(getattr(harness, "slash_commands", False)), diff_path, feature / "spec.md", brief,
+            cfg.runs_dir / rid / "artifacts" / label, egm or cfg.root), cfg)
+        rev = run_step(cfg, harness, label, prompt, cfg.root, rid, egm, kind="review",
+                       schema=prompts.SCHEMAS["review"], stream=stream)
+        spent += float(rev.cost or 0)
+        if not rev.ok:
+            D.add(feature, D.REVIEW_AFTER, f"the review of the chunk {' '.join(ids)} did not run: "
+                  f"{(rev.error or 'failed')[:120]}", _rel(cfg, rev.log) if rev.log else diff_path.name, where)
+            notes.append("review failed")
+            break
+        blockers = list(rev.blockers or [])
+        rr = L.record_round(cfg.root, scope, blockers, f"{rid}/{label}")
+        notes.append(f"round {round_no}: {len(blockers)} blocker(s)")
+        if rr["open"] == 0:
+            notes.append("converged")
+            break
+        if rr["refused"] or rr["parked"] or not rr["new"]:
+            park("the review did not converge" if rr["parked"] or rr["refused"]
+                 else "every blocker repeats one already sent", diff_path)
+            break
+        before_fix = RK.capture(cfg.root)
+        fix = run_step(cfg, harness, unique_label(cfg, rid, f"fix-{name}-{n}"),
+                       S.with_language(prompts.chunk_fix_prompt(tasks, [f["text"] for f in rr["new"]], diff_path), cfg),
+                       cfg.root, rid, egm, kind="fix", stream=stream)
+        spent += float(fix.cost or 0)
+        current = _chunk_changes(before_fix) if before_fix is not None else None
+        if not fix.ok or not current:
+            park("the fix pass failed" if not fix.ok else "the fix pass changed nothing", diff_path)
+            break
+        round_no += 1
+    if spent:
+        res.cost = spent
+    res.verdict += f"  [{'; '.join(notes)}]"
+    return res
+
+
 def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int = CHUNK_DEFAULT,
                    max_chunks: int = 0, fallback: str | None = None, budget: Budget | None = None,
                    stream: bool = True, dry_run: bool = False) -> dict:
@@ -404,7 +608,7 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
     budget = budget or Budget(None)
     out: dict = {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
     stalled, sticky = 0, {}
-    blocked: set[str] = set()              # reported by the agent in this run: not sent again
+    blocked: set[str] = set()              # reported by the agent: parked in the decision queue, not sent again
     gone = [] if dry_run else toolchain.missing(cfg.root, cfg.require_tools, feature / "plan.md", cfg.skip_tools)
     if gone and next_chunk(parse_tasks(feature / "tasks.md"), 0):
         out.update(stopped="blocked", error_kind="blocked",
@@ -414,6 +618,7 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
     for _ in range(max_chunks or 10_000):
         tasks = parse_tasks(feature / "tasks.md")
         done, total = sum(1 for t in tasks if t["done"]), len(tasks)
+        blocked |= D.parked_ids(feature)   # a person has not decided yet: carry on with the independent tasks
         if not total or not next_chunk(tasks, 0, blocked):
             manual = open_manual(tasks)
             left = [t["id"] for t in tasks if not t["done"] and t["id"].upper() in blocked]
@@ -436,8 +641,17 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
         if switched:
             out["switched"].append(f"implement: {switched}")
         budget.add(res)
-        blocked |= blocked_ids(res.blocked) & set(res.sent_ids)   # an id it made up, or was not given, is not skipped
+        new_blocked = blocked_ids(res.blocked) & set(res.sent_ids)  # an id it made up, or was not given, is not skipped
+        blocked |= new_blocked
+        if not dry_run:
+            for reason in res.blocked:
+                for tid in blocked_ids([reason]) & new_blocked:
+                    D.add(feature, D.BLOCKING, f"the agent reported {tid} as blocked: {reason[:200]}",
+                          _rel(cfg, res.log) if res.log else "the step log", tid)
         out["steps"].append({"kind": "implement", **res.to_dict()})
+        if (not res.ok and res.error_kind == "blocked" and new_blocked and not dry_run
+                and next_chunk(parse_tasks(feature / "tasks.md"), 0, blocked)):
+            continue                                       # parked: the tasks that do not depend on it go on
         if not res.ok:
             out.update(stopped="blocked" if res.error_kind == "blocked" else "implement",
                        reason=res.error or "the chunk failed", error_kind=res.error_kind)
@@ -458,7 +672,7 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
 
 def run_kind(cfg: Config, kind: str, feature: Path, rid: str, harness, *, stack: str = "",
              stream: bool = True, dry_run: bool = False, majors: bool = False,
-             chunk: int = CHUNK_DEFAULT) -> StepResult:
+             chunk: int = CHUNK_DEFAULT, findings: list[str] | None = None) -> StepResult:
     """Run one step for one feature with a label that stays unique within the run."""
     name = feature.name
     S.set_active_feature(cfg, feature)
@@ -475,7 +689,8 @@ def run_kind(cfg: Config, kind: str, feature: Path, rid: str, harness, *, stack:
         return S.do_drift(cfg, str(feature), rid, harness, stream=stream, dry_run=dry_run,
                           step_name=label)
     if kind == "revise":
-        return do_revise(cfg, feature, rid, harness, majors, stream, dry_run)
+        extra = {} if findings is None else {"findings": findings}
+        return do_revise(cfg, feature, rid, harness, majors, stream, dry_run, **extra)
     return S.do_skill(cfg, kind, "", rid, harness, stream, dry_run, feature=name, step_name=label)
 
 
@@ -543,6 +758,69 @@ class Budget:
         return f"budget of {self.limit:g}{unit} reached ({self.counted:.2f} spent)"
 
 
+def _review_blockers(cfg: Config, feature: Path) -> tuple[list[str], str]:
+    """(blocker texts of the newest review, the id of that review step), or ([], "") with no report to read."""
+    review = latest_record(cfg, "review", feature.name)
+    art = (review or {}).get("artifact_dir")
+    report = find_report(Path(art), "consolidated_review_report.md") if art else None
+    if report is None:
+        return [], ""
+    return list(parse_consolidated(report).get("blockers") or []), f"{review.get('run')}/{review.get('key')}"
+
+
+def _settle_clean_review(cfg: Config, feature: Path) -> None:
+    """A review with no blocker left closes what the ledger still had open for the design, as `fixed`."""
+    scope = doc_scope(feature.name)
+    entries = L.read(cfg.root)
+    done = L.outcomes(entries)
+    if not any(not f.get("repeat_of") and f["id"] not in done for f in L.findings(entries, scope)):
+        return
+    st = feature_state(cfg, feature)
+    if not st["review_current"] or st["blockers"]:
+        return
+    review = st["review"] or {}
+    L.record_round(cfg.root, scope, [], f"{review.get('run')}/{review.get('key')}")
+
+
+def _rel(cfg: Config, path: Path | str) -> str:
+    try:
+        return Path(path).resolve().relative_to(cfg.root.resolve()).as_posix()
+    except (ValueError, OSError):
+        return str(path)
+
+
+def _park_doc(cfg: Config, feature: Path, what: str, dry_run: bool) -> str:
+    """The design scope stops iterating: a `blocking` entry asks a person. Returns what to tell the reader."""
+    if dry_run:
+        return "read the report"
+    report = review_report_for(cfg, feature.name)
+    q = D.add(feature, D.BLOCKING, f"design review of {feature.name} did not settle ({what}): accept the "
+              f"remaining findings or send it back", _rel(cfg, report) if report else "the review report",
+              f"[{doc_scope(feature.name)}]")
+    return f"parked as {q.id} in {_rel(cfg, D.path_for(feature))}: read the report"
+
+
+def _revise_gate(cfg: Config, feature: Path, why: str, revisions: int, max_rounds: int,
+                 dry_run: bool) -> dict:
+    """Before a revise pass: the ledger decides what to send and whether the scope has run out of rounds.
+
+    {stop, reason, send}. `send` is None when there is no report to read the findings from (the pass then
+    asks for every blocker, as it always did).
+    """
+    texts, source = _review_blockers(cfg, feature)
+    rr = L.record_round(cfg.root, doc_scope(feature.name), texts, source) if texts and not dry_run else None
+    if rr is not None and (rr["refused"] or rr["parked"] or not rr["new"]):
+        why_parked = ("every blocker repeats one a previous round already sent" if not rr["new"]
+                      and not rr["parked"] and not rr["refused"]
+                      else f"no convergence after {L.MAX_ROUNDS} review round(s)")
+        return {"stop": True, "send": None,
+                "reason": f"{why}: {why_parked}; " + _park_doc(cfg, feature, why_parked, dry_run)}
+    if revisions >= max_rounds:
+        return {"stop": True, "send": None,
+                "reason": f"{why} after {max_rounds} revision round(s): " + _park_doc(cfg, feature, why, dry_run)}
+    return {"stop": False, "reason": "", "send": [f["text"] for f in rr["new"]] if rr is not None else None}
+
+
 def advance(cfg: Config, feature: Path, rid: str, harness, *, implement: bool = False,
             analyze: bool = True, drift: bool = True, stack: str = "", max_rounds: int = 2,
             majors: bool = False, fallback: str | None = None, budget: Budget | None = None,
@@ -557,6 +835,8 @@ def advance(cfg: Config, feature: Path, rid: str, harness, *, implement: bool = 
         kind, why = next_step(cfg, feature, implement=implement, analyze=analyze, drift=drift,
                               majors=majors)
         out["reason"] = why
+        if kind != "revise" and not dry_run:
+            _settle_clean_review(cfg, feature)
         if kind is None:
             return out
         # only design steps count against the guard: implement is bounded by the task list and by
@@ -570,20 +850,23 @@ def advance(cfg: Config, feature: Path, rid: str, harness, *, implement: bool = 
         if kind == "specify":
             out["stopped"] = "specify"
             return out
+        send: list[str] | None = None
         if kind == "revise":
-            if revisions >= max_rounds:
+            gate = _revise_gate(cfg, feature, why, revisions, max_rounds, dry_run)
+            if gate["stop"]:
                 out["stopped"] = "revise"
-                out["reason"] = f"{why} after {max_rounds} revision round(s): read the report"
+                out["reason"] = gate["reason"]
                 return out
+            send = gate["send"]
             revisions += 1
         done_before = count_tasks(feature / "tasks.md")[0] if kind == "implement" else 0
         if budget.exhausted:
             out["stopped"] = "budget"
             out["reason"] = budget.describe()
             return out
-        res, switched = run_with_fallback(cfg, fallback, harness, lambda h, k=kind: run_kind(
+        res, switched = run_with_fallback(cfg, fallback, harness, lambda h, k=kind, f=send: run_kind(
             cfg, k, feature, rid, h, stack=stack, stream=stream, dry_run=dry_run, majors=majors,
-            chunk=chunk), sticky)
+            chunk=chunk, findings=f), sticky)
         if switched:
             out["switched"].append(f"{kind}: {switched}")
         budget.add(res)
@@ -702,6 +985,8 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
                 break
         if dry_run:
             break
+    blocking = {f.name: [e.id for e in D.open_entries(f, D.BLOCKING)] for f in S.features_with_spec(cfg)}
+    out["blocking"] = {n: q for n, q in blocking.items() if q}       # a decision a person owes: go does not exit 0
     out["spent"] = round(meter.spent, 3)
     out["spent_unit"] = meter.unit
     if meter.other:
