@@ -3,6 +3,17 @@
 Every release is published with the wheel, the source distribution and `SHA256SUMS.txt` on
 <https://github.com/jamartif/speckfish/releases>.
 
+## Unreleased
+
+From a fourth review, of 0.4.3's own fixes:
+
+- **A `BLOCKED` report is checked against what the agent that answered was given.** The loop used to compute that set before calling the agent; with a fallback agent, which builds its own chunk after the first one ticked something, a task it reported as blocked could be discarded and sent again. `implement` steps now carry `sent_ids`.
+- **The Claude editor command can only auto-run speckfish** (`Bash(<command>:*)` instead of any `Bash`) and its one write permission is `.speckfish/input.md`. The text you typed goes last, fenced in `<user_text>`, so pasted text that reads like instructions does not outrank the rules above it.
+- **An old `.speckfish/input.md` is never reused**: the commands say to overwrite it every time and to run with no argument when you typed nothing. (It lives in `.speckfish/`, which speckfish keeps out of git.)
+- **The Store `python` probe runs once per process**, and the log and the Windows job are closed in one place (`finally`) that cannot hide the error that brought it there; the output readers are given a moment to finish first.
+
+Not verified: that Claude Code applies the relative `Write(.speckfish/input.md)` pattern as intended, which needs a real session.
+
 ## v0.4.3 — 2026-11-30
 
 Includes a security fix: a repository can no longer grant itself "no sandbox" (see the first item). If you had saved `unsafe` for a project, run `speckfish config unsafe=true` once more.
