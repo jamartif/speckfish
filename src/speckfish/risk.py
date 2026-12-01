@@ -223,7 +223,7 @@ def capture(root: Path) -> Baseline | None:
 def _unified(path: str, old: str, new: str) -> tuple[str, list[str]]:
     lines = list(difflib.unified_diff(old.splitlines(keepends=True), new.splitlines(keepends=True),
                                       f"a/{path}", f"b/{path}", n=3))
-    added = [ln[1:].rstrip("\n") for ln in lines if ln.startswith("+") and not ln.startswith("+++")]
+    added = [ln[1:].rstrip("\r\n") for ln in lines if ln.startswith("+") and not ln.startswith("+++")]
     text = "".join(ln if ln.endswith("\n") else ln + "\n" for ln in lines)
     return text, added
 

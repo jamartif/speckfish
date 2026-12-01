@@ -161,6 +161,15 @@ def test_chunk_diff_is_what_changed_since_the_baseline_not_what_was_already_dirt
     assert changes["src/new.py"]["added"] == ["y = 1"]
 
 
+def test_added_lines_of_a_crlf_file_carry_no_carriage_return(tmp_path):
+    _repo(tmp_path)
+    base = R.capture(tmp_path)
+    (tmp_path / "src" / "app.py").write_bytes(b"x = 1\r\nnew = 3\r\n")
+    changes = R.diff_since(base)
+    assert "new = 3" in changes["src/app.py"]["added"]
+    assert not any(ln.endswith("\r") for ln in changes["src/app.py"]["added"])
+
+
 def test_a_commit_made_during_the_chunk_is_still_seen(tmp_path):
     _repo(tmp_path)
     base = R.capture(tmp_path)

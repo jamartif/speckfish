@@ -31,7 +31,7 @@ def _feature(root: Path, tasks: str, spec: str = "# s", name: str = "001-a") -> 
     d = root / "specs" / name
     d.mkdir(parents=True, exist_ok=True)
     for fname, body in (("spec.md", spec), ("plan.md", "# p"), ("tasks.md", tasks)):
-        (d / fname).write_text(body, encoding="utf-8")
+        (d / fname).write_text(body, encoding="utf-8", newline="")   # CRLF in a test stays CRLF on Windows
         os.utime(d / fname, (time.time() - 10_000,) * 2)
     return d
 
