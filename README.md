@@ -333,6 +333,29 @@ implements once more. `--budget` stops before the next step once that much was s
 - Before `implement` starts, the project's build tools are checked (from the project's files and from the stack in the feature's `plan.md`: `gradlew`/Kotlin → java, `package.json` → node, `Cargo.toml` → cargo, `go.mod`, `*.csproj`, `pom.xml`…). Add your own with `speckfish config require_tools "java,adb"`; `config skip_tools=node` leaves out one it got wrong for the project; `SPECKFISH_SKIP_TOOL_CHECK=1` turns the check off.
 - Each Spec Kit step checks that the agent in use has its skills in the project (`speckfish doctor` shows which agents do); if not, it tells you to run `speckfish init --integration <agent>`. `SPECKFISH_SKIP_SKILL_CHECK=1` turns the check off.
 
+### Done means evidence: `check:` and `speckfish verify`
+
+A ticked `- [x]` only says the agent believes it is done. A task can carry a command that proves it, on its line or on an indented line right below it:
+
+```markdown
+- [ ] T012 [P] [US1] Add the login route in src/auth.py check: `pytest tests/test_auth.py::test_login`
+- [ ] T013 [US1] Reject a wrong password
+  check: `pytest tests/test_auth.py::test_bad_password`
+```
+
+speckfish runs these itself (no agent), from the project root, and classifies each task:
+
+| State | Meaning | Counts as done |
+|---|---|---|
+| `proven` | failed before the chunk, passes after it | yes |
+| `passing` | passes now, nothing measured before (a stand-alone `verify`) | yes |
+| `vacuous` | it already passed before the work: it proves nothing | warning (a failure with `--strict`) |
+| `failing` | non-zero exit, timeout or a command that does not exist | no: the box is unticked |
+| `not-run` | the task has no check | not verified |
+
+- `speckfish implement --verify` (also `go --implement --verify`, or `config verify=true`) measures the checks before a chunk and after it, and unticks only the checkbox of a ticked task whose check fails; the loop sends it again and the usual stall detection stops it if nothing advances. It is opt-in because it runs commands written in `tasks.md`: each one is printed before it runs. `config verify_timeout=<seconds>` (default 300) bounds each command.
+- `speckfish verify [--feature X] [--strict]` runs the checks of every ticked task and writes `verification.md` and `verify.json` under `.speckfish/runs/<id>/artifacts/verify-<feature>/`, with one log per task, the `[MANUAL]` and `not-run` tasks and a traceability report (spec ids `FR-xxx`, `SC-xxx`, `User Story N` against the ids the tasks cite; it never blocks). It does not edit `tasks.md`. Exit `0` when nothing failed, `1` when a check failed (or was vacuous with `--strict`), `2` without a `tasks.md`.
+
 ### Step by step
 
 ```bash
@@ -448,7 +471,8 @@ Global flags accepted by every command (before or after the subcommand):
 
 | Command | Options | What it does |
 |---|---|---|
-| `implement` | `--feature` · `--yes` | writes code and tests (one feature, gated on purpose) |
+| `implement` | `--feature` · `--yes` · `--verify` · `--strict` | writes code and tests (one feature, gated on purpose); with `--verify` runs each task's `check:` and unticks the ones that fail |
+| `verify` | `--feature` · `--strict` | runs the `check:` of every ticked task, writes `verification.md` + `verify.json` (exit 0 clean, 1 failing, 2 no `tasks.md`) |
 
 ### A complete worked example
 
@@ -953,6 +977,8 @@ $ speckfish review --interactive
 | `env_allowlist` | — | `NAME,PREFIX_*`: the only variables the agent inherits (plus what it needs to start and its provider's) |
 | `keep_runs` | `50` | old run folders deleted after each command (`0` = never); a run `status` or `report` still needs is kept |
 | `fullscreen` | `true` | the console takes the whole terminal |
+| `verify` | `false` | `implement` runs each task's `check:` and unticks the tasks whose check fails (same as `--verify`) |
+| `verify_timeout` | `300` | seconds a `check:` command may run before it counts as failing |
 | `egm_root` · `specify` · `timeout.<step>` | | where EGM is, how to run Spec Kit, per-step timeouts in seconds |
 
 | Variable | What it does |

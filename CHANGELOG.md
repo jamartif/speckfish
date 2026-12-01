@@ -3,6 +3,15 @@
 Every release is published with the wheel, the source distribution and `SHA256SUMS.txt` on
 <https://github.com/jamartif/speckfish/releases>.
 
+## Unreleased
+
+Done means evidence (PLAN.md, phase 4): speckfish runs the checks itself instead of trusting a ticked box.
+
+- **Done-checks in `tasks.md`.** A task may declare ``check: `<command>` `` on its line or on an indented line right below it. `parse_tasks` now also returns each task's `check` and its `refs` (`US1`, `FR-001`, `SC-001`). The `tasks` and `implement` prompts ask for a check on every task that changes behaviour.
+- **`implement --verify`** (also on `go` and `next`, or `config verify=true`): the checks of a chunk run before it (red) and after it (green). A ticked task whose check fails is unticked, only its checkbox, and goes round again; the existing stall rule stops a loop that does not advance. States: `proven`, `passing`, `vacuous`, `failing`, `not-run`. A timeout (`config verify_timeout`, default 300 s) or a command that does not exist is `failing`. `--strict` also fails a check that already passed before the work. Evidence goes to `.speckfish/runs/<id>/artifacts/verify-<feature>/`.
+- **`speckfish verify [--feature X] [--strict]`** runs the checks of every ticked task and writes `verification.md` and `verify.json` (states, logs, traceability, `[MANUAL]` and `not-run` tasks). Exit `0` clean, `1` failing (or vacuous with `--strict`), `2` no `tasks.md`.
+- **Traceability, report only:** the `FR-xxx`, `SC-xxx` and `User Story N` ids of `spec.md` against the `refs` of the tasks; it lists requirements without a task and tasks without a requirement and never blocks.
+
 ## v0.4.4 — 2026-12-01
 
 From a fourth review, of 0.4.3's own fixes:
