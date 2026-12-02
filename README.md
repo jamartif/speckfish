@@ -1149,6 +1149,9 @@ is monkeypatched). CI runs it on Ubuntu and Windows, Python 3.10 and 3.12, on ev
 its own workflow (`tests-macos.yml`: weekly, on tags and manually) because this account's macOS runners
 queue and then get cancelled without executing a step — that says nothing about the code.
 
+`tests/test_e2e_fake_harness.py` runs `go` and `next` through the real CLI, runner and validators with a
+fake harness that writes the expected artifacts, without invoking an agent or the network.
+
 Branch → pull request → checks → squash merge. Details, including how a release is cut, are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
