@@ -10,6 +10,7 @@ import pytest
 from speckfish import decisions as D
 from speckfish import editors as E
 from speckfish import flow, store
+from speckfish import ledger as L
 from speckfish import runner as R
 from speckfish.config import Config
 
@@ -84,3 +85,27 @@ def test_two_runs_get_distinct_chunk_scopes():
     assert flow.chunk_scope("001-a", "ridA", 1) == "001-a/ridA/chunk-1"
     assert flow.chunk_scope("001-a", "ridB", 1) == "001-a/ridB/chunk-1"
     assert flow.chunk_scope("001-a", "ridA", 1) != flow.chunk_scope("001-a", "ridB", 1)
+
+
+def test_two_runs_do_not_share_chunk_rounds_findings_or_parking(tmp_path):
+    root = tmp_path.resolve()
+    first_scope = flow.chunk_scope("001-a", "ridA", 1)
+    second_scope = flow.chunk_scope("001-a", "ridB", 1)
+    finding = "src/auth.py:42 when the token is blank the session accepts it"
+
+    first_run = []
+    for n in range(1, 4):
+        first_run.append(L.record_round(root, first_scope, [finding], f"ridA/review-{n}"))
+    assert [r["round"] for r in first_run] == [1, 2, 3]
+    assert first_run[-1]["parked"] is True
+    assert L.rounds_used(L.read(root), first_scope) == L.MAX_ROUNDS
+
+    second_run = L.record_round(root, second_scope, [finding], "ridB/review-1")
+    assert second_run["round"] == 1
+    assert second_run["parked"] is False and second_run["repeats"] == [] and len(second_run["new"]) == 1
+    assert L.rounds_used(L.read(root), second_scope) == 1
+    first_findings = L.findings(L.read(root), first_scope)
+    second_findings = L.findings(L.read(root), second_scope)
+    assert first_findings and second_findings
+    assert {f["scope"] for f in first_findings} == {first_scope}
+    assert {f["scope"] for f in second_findings} == {second_scope}
