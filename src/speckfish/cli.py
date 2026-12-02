@@ -1527,6 +1527,11 @@ def cmd_go(run: Run) -> int:
     refused = _refuse_unconfirmed_implement(run)
     if refused is not None:
         return refused
+    if args.jobs > 1 and (getattr(args, "implement", False) or getattr(args, "review_chunks", False)):
+        msg = ("--jobs > 1 is only for design steps; use --jobs 1 with --implement or "
+               "--review-chunks because the risk snapshot covers the whole repository")
+        run.emit({"error": msg}, f"refusing: {msg}")
+        return EXIT_ENV
     out = flow.do_go(run.cfg, args.description, stack=args.stack, split=args.split,
                      max_features=args.max_features, budget=args.budget,
                      jobs=args.jobs,

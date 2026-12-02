@@ -54,6 +54,28 @@ def test_jobs_defaults_to_one_and_zero_is_refused():
         C.build_parser().parse_args(["go", "idea", "--jobs", "0"])
 
 
+def test_implement_forces_jobs_to_one(tmp_path, monkeypatch):
+    cfg = Config(root=tmp_path)
+    features = _features(tmp_path)
+    active = maximum = 0
+    lock = threading.Lock()
+
+    def advance(cfg_, feature, rid, harness, **kwargs):
+        nonlocal active, maximum
+        with lock:
+            active += 1
+            maximum = max(maximum, active)
+        time.sleep(0.05)
+        with lock:
+            active -= 1
+        return {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
+
+    monkeypatch.setattr(S, "features_with_spec", lambda _cfg: features)
+    monkeypatch.setattr(flow, "advance", advance)
+    flow.do_go(cfg, "", harness=NS(name="fake", budget_unit="usd"), init=False, jobs=2, implement=True)
+    assert maximum == 1
+
+
 def test_budget_additions_are_thread_safe():
     meter = flow.Budget(None)
     threads = [threading.Thread(target=lambda: [meter.add_cost(0.01, "usd") for _ in range(100)])

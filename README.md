@@ -325,8 +325,10 @@ implements in chunks of `--chunk` tasks (default 5, each ticked in `tasks.md`), 
 implements once more. `--budget` stops before the next step and passes the remainder to every agent call (for example `--max-budget-usd` to Claude). Exit codes:
 `0` clean · `1` blockers left after the rounds · `2` a step failed · `3` quota, credentials or budget.
 
-When several independent features remain, `--jobs N` advances up to N of them concurrently. The default is
-one at a time; the shared budget is still accounted for across workers and `go.json` keeps feature order.
+When several independent design features remain, `--jobs N` advances up to N of them concurrently. The
+default is one at a time; the shared budget is still accounted for across workers and `go.json` keeps
+feature order. `--jobs > 1` is refused with `--implement` or `--review-chunks`, because their risk snapshot
+covers the whole repository.
 
 ### Tasks only a person can do, and tasks the agent cannot finish
 

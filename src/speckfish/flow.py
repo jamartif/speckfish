@@ -1131,6 +1131,8 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
 
     features = S.features_with_spec(cfg)
     jobs = max(1, int(jobs))
+    if jobs > 1 and (implement or getattr(cfg, "review_chunks", False)):
+        jobs = 1                    # capture()/git_snapshot are repo-wide: code-writing steps stay serial
     if jobs == 1 or dry_run or len(features) < 2:
         completed = [(f, *run_feature(f)) for f in features]
     else:
