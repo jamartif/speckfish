@@ -433,7 +433,7 @@ speckfish pipeline "idea" --stack "..." --with-tasks --with-analyze --gate
 # housekeeping
 speckfish --version
 speckfish config                         # show project defaults
-speckfish config harness=copilot         # store them in .speckfish/config.json
+speckfish config harness=copilot         # store your choice in ~/.speckfish, not the repo
 speckfish runs                           # steps, cost and duration per run
 speckfish show                           # per-step table + run total
 speckfish runs --clean --keep 5          # prune old runs
@@ -940,12 +940,13 @@ For the review, prefer Claude Code or Copilot CLI.
 
 `speckfish init --integration all` only writes **Spec Kit skills** for every agent. It does not
 decide who runs the steps. The executor is picked independently, from `--harness`, `SPECKFISH_HARNESS`
-or `.speckfish/config.json`, and defaults to `auto` = the first agent CLI found installed, in this
-order: **claude → copilot → codex**.
+or your saved choice in `~/.speckfish/harness.json`, and defaults to `auto` = the first agent CLI found
+installed, in this order: **claude → copilot → codex**. A `harness` in `.speckfish/config.json` is ignored:
+a repository cannot choose which agent runs on your machine.
 
 | Question | How it is decided |
 |---|---|
-| Which agent runs `specify`/`plan`/`review` | `--harness claude\|copilot\|codex` (also accepted after the subcommand), `SPECKFISH_HARNESS`, or `harness` in `.speckfish/config.json`; default `auto` |
+| Which agent runs `specify`/`plan`/`review` | `--harness claude\|copilot\|codex` (also accepted after the subcommand), `SPECKFISH_HARNESS`, or your choice in `~/.speckfish/harness.json`; default `auto`. A repository's `harness` is ignored |
 | Which model | you do not choose one by default: the agent CLI uses its own default/pinned model. Force it with `--model <name>` (forwarded to `claude --model`, `copilot --model`, `codex --model`) |
 | What actually ran | every step records `harness` and `model` in `state.json` and `<step>.result.json`; the summary line prints `model: …` |
 
@@ -966,9 +967,11 @@ speckfish review --model claude-opus-4                 # pin the model for one s
 Mixing is fine: skills installed for all three, execution with whichever agent you point at.
 
 In the console, `/harness` and `/model` are pickers (arrows with the `[tui]` extra), and `--save` keeps the choice in
-`.speckfish/config.json`; outside it, `speckfish config harness=claude` and `speckfish config model=opus` do the
-same. `config fallback=copilot` sets a second agent that takes over when the first one runs out of quota or
-credentials (`--fallback` for one run).
+`~/.speckfish/harness.json` (for the model, `.speckfish/config.json`); outside it, `speckfish config
+harness=claude` and `speckfish config model=opus` do the same. `config fallback=copilot` sets a second agent
+that takes over when the first one runs out of quota or credentials, stored in `~/.speckfish/fallback.json`
+(`--fallback` for one run). A `harness`, `fallback` or `permissions` in a cloned `.speckfish/config.json` is
+ignored with a note.
 
 **Codex needs your consent.** It runs with its sandbox and approvals off, so speckfish refuses it until you say so:
 `speckfish config unsafe=true`, `--unsafe` for one run, or `SPECKFISH_UNSAFE=1`. The console asks when you choose it.
@@ -1017,12 +1020,12 @@ $ speckfish review --interactive
 
 | Key | Default | What it does |
 |---|---|---|
-| `harness` | `auto` | which agent CLI runs the steps: `claude`, `copilot`, `codex` or `auto` (the first installed) |
-| `fallback` | — | second agent for a step that stops on quota or credentials |
+| `harness` | `auto` | which agent CLI runs the steps: `claude`, `copilot`, `codex` or `auto` (the first installed). Stored in `~/.speckfish/harness.json`, not the repo |
+| `fallback` | — | second agent for a step that stops on quota or credentials. Stored in `~/.speckfish/fallback.json`, not the repo |
 | `model` | — | forwarded to the agent CLI; empty = the CLI's own choice |
 | `language` | `en` | language of the generated documents |
 | `profile` | `speckit` | review criteria profile |
-| `permissions` | `scoped` | `scoped`: read-only steps (`review`, `drift`, the `--split` inventory) get no shell; `open`: every step gets every tool |
+| `permissions` | `scoped` | `scoped`: read-only steps (`review`, `drift`, the `--split` inventory) get no shell; `open`: every step gets every tool. Stored in `~/.speckfish/permissions.json`; a repo value is ignored |
 | `unsafe` | `false` | accept an agent that runs with no sandbox (codex). Saved for this project in `~/.speckfish/unsafe.json`, not in the repo: an `unsafe` inside `.speckfish/config.json` is ignored |
 | `env_allowlist` | — | `NAME,PREFIX_*`: the only variables the agent inherits (plus what it needs to start and its provider's) |
 | `keep_runs` | `50` | old run folders deleted after each command (`0` = never); a run `status` or `report` still needs is kept |
@@ -1071,7 +1074,7 @@ and what reaches them. The short version (full model and CI advice in [SECURITY.
 
 - **Read-only steps have no shell.** `review`, `drift` and the `--split` inventory run Claude with `Bash` and
   `PowerShell` denied. Spec Kit steps and `implement` keep a shell: they need it. `config permissions=open`
-  turns the scoping off.
+  turns the scoping off for you (stored in `~/.speckfish/permissions.json`); a repository's value is ignored.
 - **Codex is opt-in** (`config unsafe=true`): it runs with no sandbox.
 - **EGM is pinned and trusted by hash.** `init` installs a verified version and trusts it; an EGM that comes
   with a repository is not loaded until you run `speckfish trust`.

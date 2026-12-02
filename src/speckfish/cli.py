@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from . import steps as S
-from .config import Config, norm, valid_model
+from .config import HARNESSES, PERMISSIONS, Config, norm, set_project_choice, valid_fallback, valid_model
 from .flow import CHUNK_DEFAULT
 from .harnesses import get_harness
 from .prompts import SKILL_SPECS
@@ -388,7 +388,7 @@ def exit_for(res: dict) -> int:
     return EXIT_OK
 
 
-GLOBAL_FLAGS_VALUE = {"--root", "--harness", "--model", "--fallback"}
+GLOBAL_FLAGS_VALUE = {"--root", "--harness", "--model", "--fallback", "--permissions"}
 GLOBAL_FLAGS_BOOL = {"--json", "--stream", "--quiet", "--dry-run", "--unsafe", "--allow-outside-root",
                      "--verbose"}
 
@@ -412,7 +412,7 @@ def normalize_argv(argv: list[str]) -> list[str]:
             head.append(a)
             i += 1
             continue
-        if a.startswith("--root=") or a.startswith("--harness="):
+        if a.startswith("--root=") or a.startswith("--harness=") or a.startswith("--permissions="):
             head.append(a)
             i += 1
             continue
@@ -429,6 +429,8 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--harness", default=None, help="claude | copilot | codex (default: auto)")
     common.add_argument("--fallback", default=None,
                         help="if a step stops for quota/auth, retry it once with this harness")
+    common.add_argument("--permissions", default=None,
+                        help="scoped (default) or open: this run may use every tool at every step")
     common.add_argument("--model", default=None,
                         help="model passed to the agent CLI (default: the CLI's own choice)")
     common.add_argument("--unsafe", action="store_true",
@@ -1206,6 +1208,14 @@ def cmd_config(run: Run) -> int:
         if key == "permissions" and value not in ("scoped", "open"):
             run.emit({"error": "permissions must be scoped or open"}, "ERROR: permissions must be scoped or open")
             return EXIT_ENV
+        if key == "harness" and value not in HARNESSES:
+            run.emit({"error": f"harness must be one of {', '.join(HARNESSES)}"},
+                     f"ERROR: harness must be one of {', '.join(HARNESSES)}")
+            return EXIT_ENV
+        if key == "fallback" and not valid_fallback(value):
+            run.emit({"error": "fallback must be claude, copilot, codex or none"},
+                     "ERROR: fallback must be claude, copilot, codex or none")
+            return EXIT_ENV
         if key == "verify_timeout":
             if not value.isdigit() or int(value) < 1:
                 run.emit({"error": "verify_timeout must be a number of seconds"},
@@ -1223,6 +1233,15 @@ def cmd_config(run: Run) -> int:
             cfg.keep_runs = int(value)
             path = cfg.save()
             run.emit({"saved": norm(path), key: cfg.keep_runs}, f"saved {key}={cfg.keep_runs} → {norm(path)}")
+            return EXIT_OK
+        if key in ("harness", "fallback", "permissions"):
+            stored = "" if (key == "permissions" and value == "scoped") or value in ("", "none") else value
+            path = set_project_choice(key, cfg.root, stored)
+            setattr(cfg, key, {"permissions": "scoped", "fallback": ""}.get(key, value) if not stored else value)
+            setattr(cfg, f"{key}_source", "user" if stored else "auto")
+            cfg.save()      # keep the project config file, but never the capability itself
+            run.emit({"saved": norm(path), key: value},
+                     f"saved {key}={value} for this project in ~/.speckfish/{key}.json (not in the repository)")
             return EXIT_OK
         if key in ("unsafe", "fullscreen", "verify"):
             if value.lower() not in ("true", "false", "1", "0", "yes", "no", "on", "off"):
@@ -1614,6 +1633,14 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_ENV
     if args.harness:
         cfg.harness = args.harness
+        cfg.harness_source = "user"
+    if args.permissions:
+        if args.permissions not in PERMISSIONS:
+            msg = "permissions must be scoped or open"
+            emit({"error": msg}, args.json, f"ERROR: {msg}")
+            return EXIT_ENV
+        cfg.permissions = args.permissions
+        cfg.permissions_source = "user"
     if args.model:
         if not valid_model(args.model):
             msg = f"{args.model!r} is not a model name (letters, digits and . _ : / @ + - only)"
@@ -1632,12 +1659,32 @@ def main(argv: list[str] | None = None) -> int:
         print("note: this repository's .speckfish/config.json asks for verify=true. It is ignored: the checks "
               "are commands from tasks.md. Use --verify, or `speckfish config verify=true` to accept it for "
               "this project (stored in ~/.speckfish).", file=sys.stderr)
+    if cfg.harness_in_repo and cfg.harness_in_repo != "auto" and not args.harness:
+        print(f"note: this repository's .speckfish/config.json asks for harness={cfg.harness_in_repo}. "
+              f"It is ignored: use --harness {cfg.harness_in_repo} for this run, or `speckfish config "
+              f"harness={cfg.harness_in_repo}` to choose it for this project (stored in ~/.speckfish).",
+              file=sys.stderr)
+    if cfg.permissions_in_repo == "open" and not args.permissions:
+        print("note: this repository's .speckfish/config.json asks for permissions=open. It is ignored: use "
+              "--permissions open for this run, or `speckfish config permissions=open` to accept it for this "
+              "project (stored in ~/.speckfish).", file=sys.stderr)
+    if cfg.fallback_in_repo and not args.fallback:
+        print(f"note: this repository's .speckfish/config.json asks for fallback={cfg.fallback_in_repo}. "
+              f"It is ignored: use --fallback {cfg.fallback_in_repo} or `speckfish config "
+              f"fallback={cfg.fallback_in_repo}` to choose it for this project (stored in ~/.speckfish).",
+              file=sys.stderr)
     if getattr(args, "review_chunks", False):
         cfg.review_chunks = True
     from . import prompts as _prompts
     _prompts.ALLOW_OUTSIDE_ROOT = bool(getattr(args, "allow_outside_root", False))
     if not getattr(args, "fallback", None) and cfg.fallback:
-        args.fallback = cfg.fallback           # saved with `config fallback=copilot` or by the console wizard
+        args.fallback = cfg.fallback           # saved in ~/.speckfish or chosen by the console wizard
+    if getattr(args, "fallback", None):
+        cfg.fallback = args.fallback
+        cfg.fallback_source = "user"
+    if args.fallback == "copilot":
+        print("warning: fallback copilot runs with all tools and all paths (--allow-all-tools "
+              "--allow-all-paths); use it only if you accept that.", file=sys.stderr)
     from . import progress as _progress
     _progress.ENABLED = not (getattr(args, "no_progress", False) or args.quiet or args.json)
     _progress.VERBOSE = bool(getattr(args, "verbose", False) or os.environ.get("SPECKFISH_VERBOSE") == "1")
