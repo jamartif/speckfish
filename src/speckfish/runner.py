@@ -166,12 +166,12 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
     started = time.time()
     meter.start()
     has_stdin = getattr(inv, "stdin", None) is not None
-    popen_kwargs = dict(cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                        stdin=subprocess.PIPE if has_stdin else subprocess.DEVNULL, text=True,
-                        encoding="utf-8", errors="replace",
-                        env=agent_env(inv.env, env_allowlist))
+    popen_kwargs: dict[str, Any] = dict(cwd=str(cwd), stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                         stdin=subprocess.PIPE if has_stdin else subprocess.DEVNULL, text=True,
+                                         encoding="utf-8", errors="replace",
+                                         env=agent_env(inv.env, env_allowlist))
     if is_windows():
-        popen_kwargs["creationflags"] = subprocess.CREATE_NEW_PROCESS_GROUP
+        popen_kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     else:
         popen_kwargs["start_new_session"] = True
     try:
@@ -189,8 +189,9 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
     err_chunks: list[str] = []
     log = log_path.open("w", encoding="utf-8")
     log.write("$ " + " ".join(inv.argv) + "\n\n")
-    if has_stdin:
-        log.write("--- prompt (sent on stdin) ---\n" + inv.stdin + "\n--- end of prompt ---\n\n")
+    stdin_text = getattr(inv, "stdin", None)
+    if stdin_text is not None:
+        log.write("--- prompt (sent on stdin) ---\n" + stdin_text + "\n--- end of prompt ---\n\n")
     prompt_file = getattr(inv, "prompt_file", None)
     if prompt_file:
         try:
@@ -198,16 +199,20 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
         except OSError as exc:
             prompt_text = f"<could not read prompt file: {exc}>"
         log.write(f"--- prompt (file: {prompt_file}) ---\n{prompt_text}\n--- end of prompt ---\n\n")
-    if has_stdin:
-        def feed() -> None:
-            # a thread: a prompt bigger than the pipe buffer must not block us while the agent writes output
-            try:
-                proc.stdin.write(inv.stdin)
-                proc.stdin.close()
-            except (OSError, ValueError):
-                pass                             # the agent exited before reading it all
+    if has_stdin and stdin_text is not None:
+        stdin_pipe = proc.stdin
+        if stdin_pipe is not None:
+            prompt_in = stdin_text
 
-        threading.Thread(target=feed, daemon=True).start()
+            def feed() -> None:
+                # a thread: a prompt bigger than the pipe buffer must not block us while the agent writes output
+                try:
+                    stdin_pipe.write(prompt_in)
+                    stdin_pipe.close()
+                except (OSError, ValueError):
+                    pass                         # the agent exited before reading it all
+
+            threading.Thread(target=feed, daemon=True).start()
 
     activity = {"t": time.time(), "final": False}
 
@@ -475,7 +480,7 @@ def error_kind(out: str, err: str, payloads: list[dict] | None = None) -> str:
 def _reset_hint(payloads: list[dict]) -> str:
     """`resets 20:00` when the agent tells us when the window reopens."""
     for obj in reversed(payloads):
-        info = {}
+        info: dict[str, Any] = {}
         if obj.get("type") == "rate_limit_event":
             info = obj.get("rate_limit_info") or {}
         info = info or ((obj.get("api_error_params") or {}).get("rate_limit_info") or {})

@@ -741,7 +741,9 @@ speckfish review --all-features --skip-existing --harness claude --fallback code
 ```
 
 It only switches on quota/auth failures (a broken spec would fail on both), once per feature, and the
-summary names every switch: `fallback: 004-x -> codex (quota/auth on the primary harness)`.
+summary names every switch: `fallback: 004-x -> codex (quota/auth on the primary harness)`. A Copilot
+fallback is refused for `review`, `drift`, `split` and other non-implement steps with exit 3; use Claude
+or Codex for those steps.
 
 `speckfish review` and `drift` also accept an explicit document/directory when you want just one:
 
@@ -1015,7 +1017,7 @@ $ speckfish review --interactive
 | `0` | step succeeded / review without blockers |
 | `1` | review with blockers |
 | `2` | execution error (timeout, budget, missing report) |
-| `3` | incomplete environment (`doctor` fails), no quota or credentials, a corrupt `config.json`, an EGM that is not trusted, or codex without consent |
+| `3` | incomplete environment (`doctor` fails), no quota or credentials, a corrupt `config.json`, an EGM that is not trusted, codex without consent, or Copilot requested for `review`/`drift`/`split` (and other non-implement steps) |
 | `130` | interrupted with Ctrl+C |
 
 ## Settings and environment variables
