@@ -768,8 +768,15 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
         else:
             res.error = (f"the agent wrote nothing for {idle_limit}s yet stayed alive; stopped it and "
                          f"kept what it had already written")
-    touched = decisions.restore_changed(Path(cwd), queues)
-    if touched:
+    touched, restore_failures = decisions.restore_changed(Path(cwd), queues)
+    if restore_failures:
+        restored = [p for p in touched if p not in restore_failures]
+        details = "could not restore: " + ", ".join(restore_failures)
+        if restored:
+            details += "; restored: " + ", ".join(restored)
+        res.ok = False
+        res.error = "the agent edited the decision queue and " + details
+    elif touched:
         res.ok = False
         res.error = ("the agent edited the decision queue (" + ", ".join(Path(t).parent.name + "/" + Path(t).name
                                                                         for t in touched)
