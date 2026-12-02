@@ -1700,7 +1700,9 @@ def main(argv: list[str] | None = None) -> int:
     if getattr(args, "fallback", None):
         cfg.fallback = args.fallback
         cfg.fallback_source = "user"
-    if args.fallback == "copilot":
+    fallback_kind = ("split" if args.cmd == "specify" and getattr(args, "split", False)
+                     else args.cmd)
+    if args.fallback == "copilot" and fallback_kind not in ("review", "drift", "split"):
         print("warning: fallback copilot runs with all tools and all paths (--allow-all-tools "
               "--allow-all-paths); use it only if you accept that.", file=sys.stderr)
     from . import progress as _progress

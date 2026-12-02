@@ -122,3 +122,16 @@ def test_repo_permissions_are_ignored_and_meta_never_says_repo(tmp_path):
                  "now", None, run_dir)
     meta = json.loads((run_dir / "logs" / "review-001-a.meta.json").read_text(encoding="utf-8"))
     assert meta["permission_source"] == "auto" and meta["harness"] == "fake"
+
+
+@pytest.mark.parametrize("argv", [["review"], ["drift"], ["specify", "--split", "a brief"]])
+def test_no_copilot_permissions_warning_when_the_step_will_be_refused(tmp_path, monkeypatch, capsys, argv):
+    monkeypatch.setattr(C, "HANDLERS", {argv[0]: lambda run: C.EXIT_OK})
+    assert C.main(["--root", str(tmp_path), "--fallback", "copilot", *argv]) == C.EXIT_OK
+    assert "warning: fallback copilot" not in capsys.readouterr().err
+
+
+def test_copilot_permissions_warning_is_kept_for_implement(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(C, "HANDLERS", {"implement": lambda run: C.EXIT_OK})
+    assert C.main(["--root", str(tmp_path), "--fallback", "copilot", "implement", "--yes"]) == C.EXIT_OK
+    assert "warning: fallback copilot" in capsys.readouterr().err
