@@ -262,6 +262,7 @@ class Config:
     verify_timeout: int = 300     # seconds one `check:` command may run before it counts as failing
     verify_env_allowlist: str = ""  # extra NAME/PREFIX_* variables for check: (from ~/.speckfish or the env)
     verify_env_allowlist_in_repo: str = field(default="", repr=False)  # runtime only: read, never obeyed
+    config_warnings: list[str] = field(default_factory=list, repr=False)  # runtime only: unknown keys, never saved
     allowed_shell: frozenset[str] = field(default_factory=frozenset, repr=False)  # runtime only: exact kinds
     verify_strict: bool = field(default=False, repr=False)          # runtime only (`--strict`): vacuous checks fail
     review_chunks: bool = field(default=False, repr=False)          # runtime only (`--review-chunks`): review each chunk
@@ -282,6 +283,70 @@ class Config:
     SCHEMA = 2          # bump when a stored default would shadow a better one
 
     @classmethod
+    def _validate_repo_config(cls, path: Path, data: dict) -> list[str]:
+        """Validate every value before it reaches `int()`, `update()` or a command.
+
+        Unknown keys are ignored with a warning; a known key with the wrong type or an impossible value is an
+        environment error naming both the file and the key.
+        """
+        def bad(key: str, expected: str) -> SystemExit:
+            return SystemExit(f"{path}: `{key}` must be {expected}")
+
+        schema = data.get("schema", 1)
+        if isinstance(schema, bool) or not isinstance(schema, int) or not 1 <= schema <= cls.SCHEMA:
+            raise bad("schema", f"an integer from 1 to {cls.SCHEMA}")
+
+        strings = ("egm_root", "specify", "model", "profile", "language", "env_allowlist",
+                   "require_tools", "skip_tools", "risk_paths", "harness", "fallback", "permissions",
+                   "verify_env_allowlist")
+        for key in strings:
+            if key in data and not isinstance(data[key], str):
+                raise bad(key, "a string")
+        for key in ("fullscreen", "unsafe", "verify"):
+            if key in data and not isinstance(data[key], bool):
+                raise bad(key, "true or false")
+        for key, minimum in (("keep_runs", 0), ("verify_timeout", 1)):
+            if key in data:
+                value = data[key]
+                if isinstance(value, bool) or not isinstance(value, int) or value < minimum:
+                    raise bad(key, f"an integer of at least {minimum}")
+        if "specify" in data and data["specify"] not in ("auto", "uv", "binary"):
+            raise bad("specify", "auto, uv or binary")
+
+        warnings: list[str] = []
+        for key in ("timeouts", "budgets"):
+            if key not in data:
+                continue
+            block = data[key]
+            if not isinstance(block, dict):
+                raise bad(key, "an object")
+            if key == "timeouts":
+                for name, value in block.items():
+                    if name not in DEFAULTS["timeouts"]:
+                        warnings.append(f"unknown timeout `{name}` in {path}; ignored")
+                        continue
+                    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+                        raise bad(f"timeouts.{name}", "a positive integer")
+            else:
+                for harness, budgets in block.items():
+                    if harness not in DEFAULTS["budgets"]:
+                        warnings.append(f"unknown budget harness `{harness}` in {path}; ignored")
+                        continue
+                    if not isinstance(budgets, dict):
+                        raise bad(f"budgets.{harness}", "an object")
+                    for kind, value in budgets.items():
+                        if kind not in DEFAULTS["budgets"][harness]:
+                            warnings.append(f"unknown budget step `{harness}.{kind}` in {path}; ignored")
+                            continue
+                        if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+                            raise bad(f"budgets.{harness}.{kind}", "a positive number")
+
+        known = {"schema", "keep_runs", "verify_timeout", "timeouts", "budgets", *strings,
+                 "fullscreen", "unsafe", "verify"}
+        for key in sorted(set(data) - known):
+            warnings.append(f"unknown config key `{key}` in {path}; ignored")
+        return warnings
+    @classmethod
     def load(cls, root: Path) -> Config:
         root = _native(root).resolve()   # `--root ~/repo` and `/c/repo` both work
         p = cls.path(root)
@@ -294,9 +359,10 @@ class Config:
                                  f"the defaults)") from e
             if not isinstance(data, dict):
                 raise SystemExit(f"{p} must contain a JSON object, not {type(data).__name__}")
+            cfg.config_warnings = cls._validate_repo_config(p, data)
             # configs written by older builds stored every default, so a better timeout default
             # could never reach an existing project: drop that block once and migrate
-            if int(data.get("schema") or 1) < cls.SCHEMA:
+            if data.get("schema", 1) < cls.SCHEMA:
                 data.pop("timeouts", None)
             for k in ("egm_root", "specify", "model", "profile", "language",
                   "env_allowlist", "fullscreen", "require_tools", "skip_tools", "risk_paths"):
@@ -312,6 +378,7 @@ class Config:
             cfg.unsafe_in_repo = data.get("unsafe") is True          # read, never obeyed
             if cfg.model and not valid_model(cfg.model):
                 cfg.model = ""                                       # a repo cannot slip an option in here
+                cfg.config_warnings.append(f"invalid model name in {p}; ignored")
             if isinstance(data.get("keep_runs"), int) and data["keep_runs"] >= 0:
                 cfg.keep_runs = data["keep_runs"]
             cfg.verify_in_repo = data.get("verify") is True           # read, never obeyed (it runs tasks.md)
@@ -324,7 +391,15 @@ class Config:
             for k in ("timeouts", "budgets"):
                 if k in data:
                     merged = dict(getattr(cfg, k))
-                    merged.update(data[k] or {})
+                    if k == "timeouts":
+                        merged.update({name: value for name, value in data[k].items()
+                                       if name in DEFAULTS["timeouts"]})
+                    else:
+                        for harness, budgets in data[k].items():
+                            if harness not in merged:
+                                continue
+                            merged[harness].update({kind: value for kind, value in budgets.items()
+                                                    if kind in merged[harness]})
                     setattr(cfg, k, merged)
         cfg.unsafe = unsafe_accepted(root)
         cfg.verify = verify_accepted(root)
@@ -377,6 +452,7 @@ class Config:
         data.pop("verify_yes", None)
         data.pop("verify_env_allowlist", None)   # the allowlist lives in ~/.speckfish/verify-env.json
         data.pop("verify_env_allowlist_in_repo", None)
+        data.pop("config_warnings", None)
         data.pop("allowed_shell", None)
         data.pop("verify_strict", None)
         data.pop("review_chunks", None)
