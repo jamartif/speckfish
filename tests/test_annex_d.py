@@ -1,6 +1,7 @@
 """Final security audit: protect human state, secret paths and concurrent journals."""
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import subprocess
@@ -9,6 +10,8 @@ import threading
 import time
 from pathlib import Path
 from types import SimpleNamespace as NS
+
+import pytest
 
 from speckfish import ledger as L
 from speckfish import risk
@@ -156,3 +159,35 @@ def test_chunk_scope_documentation_uses_the_run_id():
     source = (Path(__file__).parents[1] / "src" / "speckfish" / "ledger.py").read_text(encoding="utf-8")
     assert "<feature>/<run>/chunk-<n>" in readme
     assert "<feature>/<rid>/chunk-<n>" in source
+
+
+def test_write_decisions_does_not_steal_a_65_second_lock(tmp_path, monkeypatch):
+    root = tmp_path / "a"
+    (root / ".speckfish").mkdir(parents=True)
+    path = _journal(root)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    lock = path.with_name(path.name + ".lock")
+    lock.write_text("held", encoding="utf-8")
+    old = time.time() - 65
+    os.utime(lock, (old, old))
+    monkeypatch.setattr(L, "DECISIONS_LOCK_TIMEOUT", 0.05)
+    with pytest.raises(L.JournalLockError, match="could not acquire"):
+        L._write_decisions(root, {"findings": {}})
+    assert lock.exists()
+
+
+def test_failed_journal_lock_does_not_start_the_agent(tmp_path, monkeypatch):
+    root = tmp_path / "a"
+    (root / ".speckfish").mkdir(parents=True)
+    marker = root / "agent-started"
+    script = f"open({str(marker)!r}, 'w').write('started')"
+
+    @contextlib.contextmanager
+    def no_lock(_root):
+        yield False
+
+    monkeypatch.setattr(L, "decisions_lock", no_lock)
+    with pytest.raises(SystemExit, match="human decision journal lock"):
+        R.run_step(Config(root=root), _step_harness(script), "plan", "p", root, "rid", None,
+                   kind="plan", stream=False, progress=False)
+    assert not marker.exists()

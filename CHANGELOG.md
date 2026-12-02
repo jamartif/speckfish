@@ -5,6 +5,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **The human journal lock uses one timeout everywhere and never silently proceeds unlocked.** The runner
+  holds it for the full agent step, `_write_decisions` uses the same 3600-second stale threshold, and a
+  failed acquisition stops with a clear error before the agent starts.
 - **A human decision in one project is not erased while another project runs.** The private decision journal
   is now snapshotted, compared and restored per `projects[root]` under the journal lock; concurrent updates
   for other roots survive, while an agent edit to the running project is reverted.

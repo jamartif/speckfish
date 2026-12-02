@@ -24,6 +24,8 @@ from pathlib import Path
 from .store import file_lock, read_json_cached, write_bytes_atomic, write_json_atomic, write_text_atomic
 
 MAX_ROUNDS = 3
+DECISIONS_LOCK_TIMEOUT = 3600
+DECISIONS_LOCK_STALE = 3600
 SAME_FILE = 0.5          # Jaccard overlap of the words that makes two findings of one file the same finding
 SAME_CLASS = 0.2         # ... and of one class, whatever the file
 OUTCOMES = ("fixed", "false", "intentional", "irrelevant")
@@ -70,10 +72,16 @@ def _decisions(root: Path) -> dict:
     return {"findings": dict(entry.get("findings") or {}), "resets": dict(entry.get("resets") or {})}
 
 
+class JournalLockError(SystemExit):
+    """The human journal lock could not be acquired."""
+
+
 def _write_decisions(root: Path, data: dict) -> None:
     path = _decisions_file(root)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with file_lock(path):
+    with file_lock(path, timeout=DECISIONS_LOCK_TIMEOUT, stale=DECISIONS_LOCK_STALE) as acquired:
+        if not acquired:
+            raise JournalLockError("could not acquire the human decision journal lock; try again")
         current = read_json_cached(path)
         projects = dict(current.get("projects") or {}) if isinstance(current, dict) else {}
         projects[str(Path(root).resolve())] = data
@@ -197,7 +205,7 @@ def restore_if_changed(root: Path, before: bytes | None) -> tuple[bool, str]:
 
 def decisions_lock(root: Path):
     """The global lock for the human journal; hold it across an agent run and its restore."""
-    return file_lock(_decisions_file(root), timeout=3600, stale=3600)
+    return file_lock(_decisions_file(root), timeout=DECISIONS_LOCK_TIMEOUT, stale=DECISIONS_LOCK_STALE)
 
 
 def decisions_snapshot(root: Path, *, lock: bool = True) -> bytes | None:
@@ -410,11 +418,14 @@ def set_outcome(root: Path, finding_id: str, outcome: str) -> str | None:
         data = _decisions(root)
         data["findings"][target["id"]] = {"outcome": outcome, "scope": target["scope"],
                                           "at": _now(), "entry_sha256": _entry_hash(target)}
-        _write_decisions(root, data)
+        try:
+            _write_decisions(root, data)
+        except JournalLockError as exc:
+            return str(exc)
     return None
 
 
-def settle_scope(root: Path, scope: str, outcome: str | None) -> None:
+def settle_scope(root: Path, scope: str, outcome: str | None) -> str | None:
     """A person decided on a parked scope: journal it and start its rounds again."""
     with file_lock(ledger_path(root)):
         entries = read(root)
@@ -426,7 +437,11 @@ def settle_scope(root: Path, scope: str, outcome: str | None) -> None:
                     data["findings"][f["id"]] = {"outcome": outcome, "scope": f["scope"],
                                                  "at": _now(), "entry_sha256": _entry_hash(f)}
         data["resets"][scope] = _now()
-        _write_decisions(root, data)
+        try:
+            _write_decisions(root, data)
+        except JournalLockError as exc:
+            return str(exc)
+    return None
 
 
 # ---------------- reading it back ----------------
@@ -470,9 +485,12 @@ def stats(root: Path, feature: str | None = None) -> dict:
 
 
 __all__ = [
+    "DECISIONS_LOCK_STALE",
+    "DECISIONS_LOCK_TIMEOUT",
     "HUMAN_CLOSED",
     "MAX_ROUNDS",
     "OUTCOMES",
+    "JournalLockError",
     "append",
     "class_of",
     "decisions_lock",

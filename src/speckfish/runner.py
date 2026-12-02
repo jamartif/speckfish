@@ -734,7 +734,10 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
     _progress.take_last()                       # forget what an earlier step left
     stats: dict = {}
     human_lock = ledger.decisions_lock(Path(cwd))
-    human_lock.__enter__()
+    if not human_lock.__enter__():
+        human_lock.__exit__(None, None, None)
+        raise ledger.JournalLockError(
+            "could not acquire the human decision journal lock; no agent was started")
     try:
         human_ledger_before = ledger.decisions_snapshot(Path(cwd), lock=False)
         try:
@@ -860,7 +863,10 @@ def run_interactive(cfg: Config, harness: Harness, step: str, prompt: str, cwd: 
                       "(interactive: the transcript lives in the operator terminal)\n", private=True)
     started = time.time()
     human_lock = ledger.decisions_lock(Path(cwd))
-    human_lock.__enter__()
+    if not human_lock.__enter__():
+        human_lock.__exit__(None, None, None)
+        raise ledger.JournalLockError(
+            "could not acquire the human decision journal lock; no agent was started")
     try:
         human_ledger_before = ledger.decisions_snapshot(Path(cwd), lock=False)
         try:
