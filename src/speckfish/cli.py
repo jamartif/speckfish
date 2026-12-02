@@ -1048,6 +1048,8 @@ def cmd_findings(run: Run) -> int:
             msg = "usage: speckfish findings outcome <id> <fixed|false|intentional|irrelevant>"
             run.emit({"error": msg}, f"ERROR: {msg}")
             return EXIT_ENV
+        if not _confirm_human_decision(run, f"Close {args.args[1].upper()} as {args.args[2].lower()}?"):
+            return EXIT_ENV
         err = L.set_outcome(cfg.root, args.args[1], args.args[2].lower())
         if err:
             run.emit({"error": err}, f"ERROR: {err}")
@@ -1089,12 +1091,14 @@ def cmd_decide(run: Run) -> int:
         run.emit({"error": msg}, f"ERROR: {msg}")
         return EXIT_ERROR
     feat, entry = found
+    scope = re.search(r"\[([^\]\s]+/[^\]\s]+)\]", entry.scope)
+    if scope and not _confirm_human_decision(run, f"Decide {entry.id}?"):
+        return EXIT_ENV
     closed = D.decide(feat, args.qid, bool(args.approve), args.note)
     if closed is None:
         msg = f"could not close {args.qid.upper()}"
         run.emit({"error": msg}, f"ERROR: {msg}")
         return EXIT_ERROR
-    scope = re.search(r"\[([^\]\s]+/[^\]\s]+)\]", entry.scope)
     if scope:                                   # a scope that did not converge: start its rounds again
         L.settle_scope(cfg.root, scope.group(1), "intentional" if args.approve else None)
     unticked: list[str] = []
@@ -1106,6 +1110,23 @@ def cmd_decide(run: Run) -> int:
     run.emit({"id": entry.id, "feature": feat.name, "decision": verb, "unticked": unticked},
              f"{feat.name} {entry.id} {verb}" + (f"; unticked {', '.join(unticked)} so they are redone" if unticked else ""))
     return EXIT_OK
+
+
+def _confirm_human_decision(run: Run, prompt: str) -> bool:
+    """Human ledger/decision writes are interactive only, never a CI or agent action."""
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        msg = "this action needs a terminal: it records a person's decision"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return False
+    print(prompt + " This changes the private decision journal.", file=sys.stderr)
+    try:
+        answer = input("Confirm? [y/N] ").strip().lower()
+    except EOFError:
+        answer = ""
+    if answer not in ("y", "yes", "s", "si", "sí"):
+        run.emit({"error": "not confirmed"}, "nothing was changed")
+        return False
+    return True
 
 
 def _note_unanchored(run: Run, res) -> None:
