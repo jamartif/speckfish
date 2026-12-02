@@ -5,6 +5,10 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **The findings ledger is now control state.** An agent step that changes, creates, truncates or deletes
+  `.speckfish/ledger.jsonl` fails and the exact previous content is restored. Human outcomes live in
+  `~/.speckfish/ledger-decisions.json` (mode `0600`) and are only written from a confirmed terminal session;
+  `by: human` injected into the repository ledger is ignored.
 - **Copilot is limited to `implement`.** Its CLI always runs with `--allow-all-tools --allow-all-paths`
   and has no per-step profile. `review`, `drift`, `split` and any other non-implement step now reject it
   with exit 3 and suggest Claude or Codex; a fallback to Copilot on a read-only step fails the same way

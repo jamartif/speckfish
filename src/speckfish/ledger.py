@@ -13,12 +13,15 @@ The same finding twice is not sent to the agent that fixes things twice.
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
+import os
 import re
 from datetime import datetime
 from pathlib import Path
 
-from .store import file_lock, write_text_atomic
+from .store import file_lock, read_json_cached, write_bytes_atomic, write_json_atomic, write_text_atomic
 
 MAX_ROUNDS = 3
 SAME_FILE = 0.5          # Jaccard overlap of the words that makes two findings of one file the same finding
@@ -50,7 +53,37 @@ def ledger_path(root: Path) -> Path:
 
 
 def _now() -> str:
-    return datetime.now().isoformat(timespec="seconds")
+    return datetime.now().isoformat(timespec="microseconds")
+
+
+def _decisions_file(root: Path) -> Path:
+    home = Path(os.environ.get("SPECKFISH_HOME") or (Path.home() / ".speckfish"))
+    return home / "ledger-decisions.json"
+
+
+def _decisions(root: Path) -> dict:
+    data = read_json_cached(_decisions_file(root))
+    projects = data.get("projects") if isinstance(data, dict) else None
+    entry = (projects or {}).get(str(Path(root).resolve()))
+    if not isinstance(entry, dict):
+        return {"findings": {}, "resets": {}}
+    return {"findings": dict(entry.get("findings") or {}), "resets": dict(entry.get("resets") or {})}
+
+
+def _write_decisions(root: Path, data: dict) -> None:
+    path = _decisions_file(root)
+    path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+    current = read_json_cached(path)
+    projects = dict(current.get("projects") or {}) if isinstance(current, dict) else {}
+    projects[str(Path(root).resolve())] = data
+    write_json_atomic(path, {"projects": projects})
+    with contextlib.suppress(OSError):
+        os.chmod(path, 0o600)
+
+
+def _entry_hash(entry: dict) -> str:
+    raw = json.dumps(entry, ensure_ascii=False, sort_keys=True, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
 
 
 # ---------------- reading the words of a finding ----------------
@@ -127,24 +160,64 @@ def append(root: Path, objs: list[dict]) -> None:
         _append_locked(root, objs)
 
 
+def snapshot(root: Path) -> bytes | None:
+    """The complete ledger bytes before an agent runs, or None when it does not exist."""
+    try:
+        return ledger_path(root).read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return b""                              # an unreadable file is still protected by a failed restore
+
+
+def restore_if_changed(root: Path, before: bytes | None) -> tuple[bool, str]:
+    """Put the exact ledger bytes back when an agent changed them. (changed, error)."""
+    path = ledger_path(root)
+    try:
+        current = path.read_bytes()
+    except FileNotFoundError:
+        current = None
+    except OSError as exc:
+        return True, f"could not read the findings ledger to restore it: {exc}"
+    if current == before:
+        return False, ""
+    try:
+        if before is None:
+            path.unlink()
+        else:
+            write_bytes_atomic(path, before)
+        after = path.read_bytes() if path.exists() else None
+        if after != before:
+            return True, "the findings ledger changed and could not restore it exactly"
+    except (OSError, UnicodeDecodeError) as exc:
+        return True, f"the findings ledger changed and could not restore it: {exc}"
+    return True, ""
+
+
 # ---------------- the state of a scope ----------------
 
-def rounds_used(entries: list[dict], scope: str) -> int:
+def rounds_used(entries: list[dict], scope: str, root: Path | None = None) -> int:
     """Reviews of the scope since it last converged (a round with nothing open) or was reset by a person."""
+    if root is not None:
+        reset_at = _decisions(root)["resets"].get(scope)
+        if isinstance(reset_at, str):
+            entries = [e for e in entries if str(e.get("at") or "") > reset_at]
     n = 0
     for e in entries:
         if e.get("scope") != scope:
             continue
-        if e.get("type") == "reset":
-            n = 0
-        elif e.get("type") == "round":
+        if e.get("type") == "round":
             n = 0 if not e.get("open") else n + 1
     return n
 
 
-def outcomes(entries: list[dict]) -> dict[str, dict]:
-    """{finding id: its last outcome entry}."""
-    return {e["id"]: e for e in entries if e.get("type") == "outcome" and e.get("id")}
+def outcomes(entries: list[dict], root: Path | None = None) -> dict[str, dict]:
+    """{finding id: its last automatic outcome}, plus this person's private outcomes when `root` is given."""
+    done = {e["id"]: e for e in entries
+            if e.get("type") == "outcome" and e.get("id") and e.get("by") == "auto"}
+    if root is not None:
+        done.update(_decisions(root)["findings"])
+    return done
 
 
 def findings(entries: list[dict], scope: str | None = None) -> list[dict]:
@@ -155,21 +228,24 @@ def _root_id(f: dict) -> str:
     return f.get("repeat_of") or f["id"]
 
 
-def _stale_ids(entries: list[dict], scope: str) -> set[str]:
+def _stale_ids(entries: list[dict], scope: str, root: Path | None = None) -> set[str]:
     """Findings registered before a person last reset the scope: they are history, not something to repeat."""
-    cut = max((i for i, e in enumerate(entries) if e.get("type") == "reset" and e.get("scope") == scope),
-              default=-1)
-    return {e["id"] for e in entries[:cut] if e.get("type") == "finding"} if cut >= 0 else set()
+    cutoff = _decisions(root)["resets"].get(scope) if root is not None else None
+    if isinstance(cutoff, str):
+        return {e["id"] for e in entries if e.get("type") == "finding"
+                and str(e.get("at") or "") <= cutoff}
+    return set()
 
 
-def match(entries: list[dict], scope: str, text: str, known: dict[str, dict] | None = None) -> dict | None:
+def match(entries: list[dict], scope: str, text: str, known: dict[str, dict] | None = None,
+          root: Path | None = None) -> dict | None:
     """The registered finding of this scope a new text repeats (not one already fixed), or None.
 
     What a person closed as false, intentional or irrelevant is always remembered; everything else
     registered before the person last reset the scope is forgotten, so a retry starts clean.
     """
-    done = known if known is not None else outcomes(entries)
-    stale = _stale_ids(entries, scope)
+    done = known if known is not None else outcomes(entries, root)
+    stale = _stale_ids(entries, scope, root)
     probe = {"text": text, "file": file_of(text), "class": class_of(text)}
     for f in findings(entries, scope):
         out = (done.get(_root_id(f)) or {}).get("outcome")
@@ -194,26 +270,27 @@ def record_round(root: Path, scope: str, texts: list[str], source: str = "") -> 
     with file_lock(ledger_path(root)):
         entries = read(root)
         if source:
-            last_reset = max((i for i, e in enumerate(entries)
-                              if e.get("type") == "reset" and e.get("scope") == scope), default=-1)
-            prior = [e for e in entries[last_reset + 1:] if e.get("type") == "round" and e.get("scope") == scope
+            reset_at = _decisions(root)["resets"].get(scope)
+            recent = [e for e in entries if not isinstance(reset_at, str)
+                      or str(e.get("at") or "") > reset_at]
+            prior = [e for e in recent if e.get("type") == "round" and e.get("scope") == scope
                      and e.get("source") == source]
             if prior:
                 ids = set(prior[-1].get("ids") or [])
                 fs = [f for f in findings(entries, scope) if f["id"] in ids]
-                done = outcomes(entries)
+                done = outcomes(entries, root)
                 return {"round": prior[-1]["round"], "new": [f for f in fs if not f.get("repeat_of")],
                         "repeats": [f for f in fs if f.get("repeat_of")], "fixed": [],
                         "open": prior[-1].get("open", 0), "refused": False,
                         "parked": bool(prior[-1].get("open")) and prior[-1]["round"] >= MAX_ROUNDS,
                         "closed_by_person": [f for f in fs if (done.get(_root_id(f)) or {}).get("outcome")
                                              in HUMAN_CLOSED]}
-        used = rounds_used(entries, scope)
+        used = rounds_used(entries, scope, root)
         if texts and used >= MAX_ROUNDS:
             return {"round": used + 1, "new": [], "repeats": [], "fixed": [], "open": len(texts),
                     "refused": True, "parked": True, "closed_by_person": []}
         n = used + 1
-        done = outcomes(entries)
+        done = outcomes(entries, root)
         counter = len(findings(entries))
         new_entries: list[dict] = []
         registered: list[dict] = []
@@ -224,7 +301,7 @@ def record_round(root: Path, scope: str, texts: list[str], source: str = "") -> 
             if not text or text in seen_texts:
                 continue
             seen_texts.add(text)
-            prior_f = match(entries, scope, text, done)
+            prior_f = match(entries, scope, text, done, root)
             counter += 1
             f = {"type": "finding", "id": f"F{counter}", "scope": scope, "round": n, "sev": "blocker",
                  "text": text, "file": file_of(text), "class": class_of(text), "anchored": is_anchored(text),
@@ -258,17 +335,17 @@ def suppressed(root: Path, scope: str, texts: list[str]) -> list[str]:
     entries = read(root)
     if not entries:
         return []
-    done = outcomes(entries)
+    done = outcomes(entries, root)
     out = []
     for t in texts:
-        f = match(entries, scope, " ".join(t.split()), done)
+        f = match(entries, scope, " ".join(t.split()), done, root)
         if f and (done.get(_root_id(f)) or {}).get("outcome") in HUMAN_CLOSED:
             out.append(t)
     return out
 
 
 def set_outcome(root: Path, finding_id: str, outcome: str) -> str | None:
-    """A person closes a finding. Returns an error message, or None when it was recorded."""
+    """A person closes a finding in their private journal. Returns an error message, or None."""
     if outcome not in OUTCOMES:
         return f"outcome must be one of: {', '.join(OUTCOMES)}"
     with file_lock(ledger_path(root)):
@@ -276,22 +353,26 @@ def set_outcome(root: Path, finding_id: str, outcome: str) -> str | None:
         target = next((f for f in findings(entries) if f["id"].lower() == finding_id.lower()), None)
         if target is None:
             return f"no finding {finding_id} in {ledger_path(root).name}"
-        _append_locked(root, [{"type": "outcome", "id": target["id"], "outcome": outcome, "by": "human",
-                               "round": rounds_used(entries, target["scope"]), "at": _now()}])
+        data = _decisions(root)
+        data["findings"][target["id"]] = {"outcome": outcome, "scope": target["scope"],
+                                          "at": _now(), "entry_sha256": _entry_hash(target)}
+        _write_decisions(root, data)
     return None
 
 
 def settle_scope(root: Path, scope: str, outcome: str | None) -> None:
-    """A person decided on a parked scope: close what is open as `outcome` (if any) and start its rounds again."""
+    """A person decided on a parked scope: journal it and start its rounds again."""
     with file_lock(ledger_path(root)):
         entries = read(root)
-        done = outcomes(entries)
-        add: list[dict] = []
+        done = outcomes(entries, root)
+        data = _decisions(root)
         if outcome:
-            add += [{"type": "outcome", "id": f["id"], "outcome": outcome, "by": "human", "at": _now()}
-                    for f in findings(entries, scope) if not f.get("repeat_of") and f["id"] not in done]
-        add.append({"type": "reset", "scope": scope, "at": _now()})
-        _append_locked(root, add)
+            for f in findings(entries, scope):
+                if not f.get("repeat_of") and f["id"] not in done:
+                    data["findings"][f["id"]] = {"outcome": outcome, "scope": f["scope"],
+                                                 "at": _now(), "entry_sha256": _entry_hash(f)}
+        data["resets"][scope] = _now()
+        _write_decisions(root, data)
 
 
 # ---------------- reading it back ----------------
@@ -299,7 +380,7 @@ def settle_scope(root: Path, scope: str, outcome: str | None) -> None:
 def view(root: Path, feature: str | None = None) -> list[dict]:
     """Findings with their current state: {..., state: open | repeat | fixed | false | ...}."""
     entries = read(root)
-    done = outcomes(entries)
+    done = outcomes(entries, root)
     rows = []
     for f in findings(entries):
         if feature and not f["scope"].startswith(feature + "/"):
@@ -317,7 +398,7 @@ def stats(root: Path, feature: str | None = None) -> dict:
     entries = read(root)
     keep = (lambda s: s.startswith(feature + "/")) if feature else (lambda s: True)
     fs = [f for f in findings(entries) if keep(f["scope"])]
-    done = outcomes(entries)
+    done = outcomes(entries, root)
     roots = [f for f in fs if not f.get("repeat_of")]
     by_outcome: dict[str, int] = {}
     for f in roots:
