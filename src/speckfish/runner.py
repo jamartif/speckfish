@@ -733,10 +733,23 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
     from . import progress as _progress
     _progress.take_last()                       # forget what an earlier step left
     stats: dict = {}
-    with _private_prompt_file(inv):
-        code, out, err, duration, timed_out, idle_closed = execute(
-            harness, inv, step, cwd, run_dir, timeout, stream, progress, label=label,
-            env_allowlist=cfg.env_allowlist, stats=stats)
+    human_lock = ledger.decisions_lock(Path(cwd))
+    if not human_lock.__enter__():
+        human_lock.__exit__(None, None, None)
+        raise ledger.JournalLockError(
+            "could not acquire the human decision journal lock; no agent was started")
+    try:
+        human_ledger_before = ledger.decisions_snapshot(Path(cwd), lock=False)
+        try:
+            with _private_prompt_file(inv):
+                code, out, err, duration, timed_out, idle_closed = execute(
+                    harness, inv, step, cwd, run_dir, timeout, stream, progress, label=label,
+                    env_allowlist=cfg.env_allowlist, stats=stats)
+        finally:
+            human_changed, human_restore_error = ledger.restore_decisions_if_changed(
+                Path(cwd), human_ledger_before, lock=False)
+    finally:
+        human_lock.__exit__(None, None, None)
     ledger_changed, ledger_restore_error = ledger.restore_if_changed(Path(cwd), ledger_before)
     activity = _progress.take_last()
     idle_limit = int(env_number("SPECKFISH_IDLE_SECONDS", 600))
@@ -779,6 +792,10 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
         res.ok = False
         res.error = (ledger_restore_error
                      or "the agent edited the findings ledger; it was put back. Only the person can close findings")
+    if human_changed:
+        res.ok = False
+        res.error = (human_restore_error
+                     or "the agent edited the human decision journal; it was restored. Only a person can close findings")
     if idle_closed:
         # the work landed but the CLI never exited: keep it when the step's own output is there
         missing = missing_output(kind, Path(cwd), res, feature_dir(Path(cwd)))
@@ -839,26 +856,39 @@ def run_interactive(cfg: Config, harness: Harness, step: str, prompt: str, cwd: 
                           log=" ".join(inv.argv), artifact_dir=norm(artifact_dir),
                           error="dry-run")
     started_at = datetime.now().isoformat(timespec="seconds")
+    queues = decisions.snapshot(Path(cwd))
     ledger_before = ledger.snapshot(Path(cwd))
     log_path = run_dir / "logs" / f"{step}.log"
     write_text_atomic(log_path, "$ " + " ".join(inv.argv) + "\n\n"
                       "(interactive: the transcript lives in the operator terminal)\n", private=True)
     started = time.time()
+    human_lock = ledger.decisions_lock(Path(cwd))
+    if not human_lock.__enter__():
+        human_lock.__exit__(None, None, None)
+        raise ledger.JournalLockError(
+            "could not acquire the human decision journal lock; no agent was started")
     try:
-        proc = subprocess.Popen(inv.argv, cwd=str(cwd),
-                                env={**os.environ, **(inv.env or {})})
-    except OSError as e:
-        res = StepResult(step=step, ok=False, exit_code=126, duration_s=0.0, interactive=True,
-                         error=f"cannot launch {inv.argv[0]}: {e}",
-                         artifact_dir=norm(artifact_dir), log=norm(log_path))
-        record_state(cfg, run_dir, run_id, res, step, harness, started_at)
-        return res
-    try:
-        code = proc.wait()
-    except KeyboardInterrupt:
-        _kill_tree(proc)
-        code = 130
-    ledger_changed, ledger_restore_error = ledger.restore_if_changed(Path(cwd), ledger_before)
+        human_ledger_before = ledger.decisions_snapshot(Path(cwd), lock=False)
+        try:
+            proc = subprocess.Popen(inv.argv, cwd=str(cwd),
+                                    env={**os.environ, **(inv.env or {})})
+        except OSError as e:
+            res = StepResult(step=step, ok=False, exit_code=126, duration_s=0.0, interactive=True,
+                             error=f"cannot launch {inv.argv[0]}: {e}",
+                             artifact_dir=norm(artifact_dir), log=norm(log_path))
+            record_state(cfg, run_dir, run_id, res, step, harness, started_at)
+            return res
+        try:
+            code = proc.wait()
+        except KeyboardInterrupt:
+            _kill_tree(proc)
+            code = 130
+        ledger_changed, ledger_restore_error = ledger.restore_if_changed(Path(cwd), ledger_before)
+    finally:
+        human_changed, human_restore_error = ledger.restore_decisions_if_changed(
+            Path(cwd), human_ledger_before, lock=False)
+        human_lock.__exit__(None, None, None)
+    touched, restore_failures = decisions.restore_changed(Path(cwd), queues)
     res = StepResult(step=step, ok=(code == 0), exit_code=code,
                      duration_s=round(time.time() - started, 1), interactive=True,
                      artifact_dir=norm(artifact_dir), log=norm(log_path))
@@ -870,5 +900,21 @@ def run_interactive(cfg: Config, harness: Harness, step: str, prompt: str, cwd: 
         res.ok = False
         res.error = (ledger_restore_error
                      or "the agent edited the findings ledger; it was put back. Only the person can close findings")
+    if human_changed:
+        res.ok = False
+        res.error = (human_restore_error
+                     or "the agent edited the human decision journal; it was restored. Only a person can close findings")
+    if restore_failures:
+        restored = [p for p in touched if p not in restore_failures]
+        details = "could not restore: " + ", ".join(restore_failures)
+        if restored:
+            details += "; restored: " + ", ".join(restored)
+        res.ok = False
+        res.error = "the agent edited the decision queue and " + details
+    elif touched:
+        res.ok = False
+        res.error = ("the agent edited the decision queue (" + ", ".join(
+            Path(t).parent.name + "/" + Path(t).name for t in touched)
+            + "); it was put back. Only `speckfish decide` closes an entry")
     record_state(cfg, run_dir, run_id, res, step, harness, started_at)
     return res

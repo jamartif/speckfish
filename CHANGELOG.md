@@ -5,6 +5,19 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **The human journal lock is an OS lock and never silently proceeds unlocked.** POSIX `flock` (or Windows
+  `msvcrt.locking`) is acquired before the snapshot, held for the full agent step, and released in `finally`.
+  It has no mtime-based staleness, and a failed acquisition stops with a clear error before the agent starts.
+- **A human decision in one project is not erased while another project runs.** The private decision journal
+  is snapshotted and restored as a whole while the OS lock is held; a concurrent update for another root
+  waits for the lock and survives, while any agent edit to the journal is reverted.
+- **The human decision journal and interactive queue are protected around every agent.** `run_step` and
+  `run_interactive` snapshot the private `ledger-decisions.json` and restore it if an agent edits it; an
+  interactive agent that changes `decision-queue.md` now fails the step and has its edit restored.
+- **Secrets under `docs/` and `tests/` are still secrets.** Sensitive path globs are evaluated before the
+  documentation/test exemption, so `docs/.env`, `tests/.env`, `docs/id_rsa` and `docs/secret.key` are
+  redacted and tier 2. The shared human journal is locked across processes, so concurrent projects keep
+  both outcomes instead of overwriting one.
 - **`go --jobs N` advances independent design features with bounded concurrency.** The default remains one
   at a time; `--jobs 2` starts two feature workers, and the shared budget counters are thread-safe. Output
   and `go.json` still follow feature order. Code-writing and chunk-review runs stay serial because their

@@ -7,7 +7,7 @@
     outcome   how a finding ended: fixed (inferred), or false / intentional / irrelevant / fixed (by a person)
     reset     a person decided on a parked scope: its rounds start again
 
-A scope is `<feature>/doc` (the design documents, `revise`) or `<feature>/<chunk>` (a chunk of code, 5.4).
+A scope is `<feature>/doc` (the design documents, `revise`) or `<feature>/<rid>/chunk-<n>` (a chunk of code, 5.4).
 A scope gets MAX_ROUNDS reviews; the next one is refused and the scope is parked (decision queue, 5.3).
 The same finding twice is not sent to the agent that fixes things twice.
 """
@@ -18,12 +18,15 @@ import hashlib
 import json
 import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any, cast
 
 from .store import file_lock, read_json_cached, write_bytes_atomic, write_json_atomic, write_text_atomic
 
 MAX_ROUNDS = 3
+DECISIONS_LOCK_TIMEOUT = 3600
 SAME_FILE = 0.5          # Jaccard overlap of the words that makes two findings of one file the same finding
 SAME_CLASS = 0.2         # ... and of one class, whatever the file
 OUTCOMES = ("fixed", "false", "intentional", "irrelevant")
@@ -70,15 +73,80 @@ def _decisions(root: Path) -> dict:
     return {"findings": dict(entry.get("findings") or {}), "resets": dict(entry.get("resets") or {})}
 
 
+class JournalLockError(SystemExit):
+    """The human journal lock could not be acquired."""
+
+
+class _JournalLock:
+    """An OS-owned lock: POSIX flock, Windows msvcrt locking. It has no mtime-based staleness."""
+
+    def __init__(self, path: Path, timeout: float | None = None):
+        self.path = Path(path)
+        self.timeout = DECISIONS_LOCK_TIMEOUT if timeout is None else timeout
+        self.fd = -1
+
+    def _try_lock(self, fd: int) -> None:
+        if os.name == "nt":
+            import msvcrt
+            module = cast(Any, msvcrt)
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"\0")
+            os.lseek(fd, 0, os.SEEK_SET)
+            module.locking(fd, module.LK_NBLCK, 1)
+        else:
+            import fcntl
+            module = cast(Any, fcntl)
+            module.flock(fd, module.LOCK_EX | module.LOCK_NB)
+
+    def __enter__(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        deadline = time.monotonic() + max(0.0, float(self.timeout))
+        while True:
+            fd = -1
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
+                self._try_lock(fd)
+                self.fd = fd
+                return True
+            except OSError:
+                if fd >= 0:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.02)
+
+    def __exit__(self, *_exc: object) -> None:
+        if self.fd < 0:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+                module = cast(Any, msvcrt)
+                os.lseek(self.fd, 0, os.SEEK_SET)
+                module.locking(self.fd, module.LK_UNLCK, 1)
+            else:
+                import fcntl
+                module = cast(Any, fcntl)
+                module.flock(self.fd, module.LOCK_UN)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(self.fd)
+            self.fd = -1
+
+
 def _write_decisions(root: Path, data: dict) -> None:
     path = _decisions_file(root)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    current = read_json_cached(path)
-    projects = dict(current.get("projects") or {}) if isinstance(current, dict) else {}
-    projects[str(Path(root).resolve())] = data
-    write_json_atomic(path, {"projects": projects})
-    with contextlib.suppress(OSError):
-        os.chmod(path, 0o600)
+    with decisions_lock(root) as acquired:
+        if not acquired:
+            raise JournalLockError("could not acquire the human decision journal lock; try again")
+        current = read_json_cached(path)
+        projects = dict(current.get("projects") or {}) if isinstance(current, dict) else {}
+        projects[str(Path(root).resolve())] = data
+        write_json_atomic(path, {"projects": projects})
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)
 
 
 def _entry_hash(entry: dict) -> str:
@@ -192,6 +260,64 @@ def restore_if_changed(root: Path, before: bytes | None) -> tuple[bool, str]:
     except (OSError, UnicodeDecodeError) as exc:
         return True, f"the findings ledger changed and could not restore it: {exc}"
     return True, ""
+
+
+def decisions_lock(root: Path, timeout: float | None = None):
+    """The OS lock for the human journal; hold it across an agent run and its restore."""
+    path = _decisions_file(root)
+    return _JournalLock(path.with_name(path.name + ".lock"), timeout=timeout)
+
+
+def decisions_snapshot(root: Path, *, lock: bool = True) -> bytes | None:
+    """The complete human journal before an agent runs, or None when it does not exist."""
+    path = _decisions_file(root)
+    def read() -> bytes | None:
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
+            return None
+        except OSError:
+            return b""                              # an unreadable journal is still protected by a failed restore
+
+    if not lock:
+        return read()
+    with decisions_lock(root) as acquired:
+        if not acquired:
+            raise JournalLockError("could not acquire the human decision journal lock")
+        return read()
+
+
+def restore_decisions_if_changed(root: Path, before: bytes | None, *, lock: bool = True) -> tuple[bool, str]:
+    """Restore the complete human journal when an agent changed it. (changed, error)."""
+    path = _decisions_file(root)
+
+    def restore() -> tuple[bool, str]:
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            current = None
+        except OSError as exc:
+            return True, f"could not read the human decision journal to restore it: {exc}"
+        if current == before:
+            return False, ""
+        try:
+            if before is None:
+                path.unlink()
+            else:
+                write_bytes_atomic(path, before)
+            after = path.read_bytes() if path.exists() else None
+            if after != before:
+                return True, "the human decision journal changed and could not restore it exactly"
+        except (OSError, UnicodeDecodeError) as exc:
+            return True, f"the human decision journal changed and could not restore it: {exc}"
+        return True, ""
+
+    if not lock:
+        return restore()
+    with decisions_lock(root) as acquired:
+        if not acquired:
+            return True, "could not acquire the human decision journal lock to restore it"
+        return restore()
 
 
 # ---------------- the state of a scope ----------------
@@ -356,11 +482,14 @@ def set_outcome(root: Path, finding_id: str, outcome: str) -> str | None:
         data = _decisions(root)
         data["findings"][target["id"]] = {"outcome": outcome, "scope": target["scope"],
                                           "at": _now(), "entry_sha256": _entry_hash(target)}
-        _write_decisions(root, data)
+        try:
+            _write_decisions(root, data)
+        except JournalLockError as exc:
+            return str(exc)
     return None
 
 
-def settle_scope(root: Path, scope: str, outcome: str | None) -> None:
+def settle_scope(root: Path, scope: str, outcome: str | None) -> str | None:
     """A person decided on a parked scope: journal it and start its rounds again."""
     with file_lock(ledger_path(root)):
         entries = read(root)
@@ -372,7 +501,11 @@ def settle_scope(root: Path, scope: str, outcome: str | None) -> None:
                     data["findings"][f["id"]] = {"outcome": outcome, "scope": f["scope"],
                                                  "at": _now(), "entry_sha256": _entry_hash(f)}
         data["resets"][scope] = _now()
-        _write_decisions(root, data)
+        try:
+            _write_decisions(root, data)
+        except JournalLockError as exc:
+            return str(exc)
+    return None
 
 
 # ---------------- reading it back ----------------
@@ -415,6 +548,29 @@ def stats(root: Path, feature: str | None = None) -> dict:
             "false_rate": round(by_outcome.get("false", 0) / judged, 2) if judged else None}
 
 
-__all__ = ["HUMAN_CLOSED", "MAX_ROUNDS", "OUTCOMES", "append", "class_of", "file_of", "is_anchored",
-           "ledger_path", "match", "read", "record_round", "rounds_used", "same_finding", "set_outcome",
-           "settle_scope", "stats", "suppressed", "view", "words"]
+__all__ = [
+    "DECISIONS_LOCK_TIMEOUT",
+    "HUMAN_CLOSED",
+    "MAX_ROUNDS",
+    "OUTCOMES",
+    "JournalLockError",
+    "append",
+    "class_of",
+    "decisions_lock",
+    "decisions_snapshot",
+    "file_of",
+    "is_anchored",
+    "ledger_path",
+    "match",
+    "read",
+    "record_round",
+    "restore_decisions_if_changed",
+    "rounds_used",
+    "same_finding",
+    "set_outcome",
+    "settle_scope",
+    "stats",
+    "suppressed",
+    "view",
+    "words",
+]

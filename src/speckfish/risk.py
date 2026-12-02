@@ -124,10 +124,6 @@ def path_reason(path: str, extra: tuple[str, ...] = ()) -> str | None:
         if (pat.endswith("/") and (low.startswith(pat) or f"/{pat}" in f"/{low}")) \
                 or fnmatch.fnmatchcase(low, pat) or ("/" not in pat and fnmatch.fnmatchcase(name, pat)):
             return f"matches risk_paths `{pat}`"
-    if is_doc(p):
-        return None
-    if is_test(p):
-        return None
     for kind, globs in _SENSITIVE_GLOBS.items():
         for g in globs:
             if fnmatch.fnmatchcase(low, g) or fnmatch.fnmatchcase(name, g):
@@ -135,6 +131,10 @@ def path_reason(path: str, extra: tuple[str, ...] = ()) -> str | None:
                     continue                             # .env.example holds no secret
                 return {"ci": "CI configuration", "secrets": "secrets or .env",
                         "deployment": "deployment"}[kind]
+    if is_doc(p):
+        return None
+    if is_test(p):
+        return None
     for part in PurePosixPath(p).parts:
         words = _words(part)
         for kind, vocab in _SENSITIVE_WORDS.items():

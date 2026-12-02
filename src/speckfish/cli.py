@@ -1139,7 +1139,10 @@ def cmd_decide(run: Run) -> int:
         run.emit({"error": msg}, f"ERROR: {msg}")
         return EXIT_ERROR
     if scope:                                   # a scope that did not converge: start its rounds again
-        L.settle_scope(cfg.root, scope.group(1), "intentional" if args.approve else None)
+        err = L.settle_scope(cfg.root, scope.group(1), "intentional" if args.approve else None)
+        if err:
+            run.emit({"error": err}, f"ERROR: {err}")
+            return EXIT_ENV
     unticked: list[str] = []
     tasks_md = feat / "tasks.md"
     if args.reject and entry.tasks and tasks_md.exists():

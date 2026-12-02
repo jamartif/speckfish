@@ -381,13 +381,16 @@ The tier comes from the changed paths and from the added lines, so password hash
 
 Symlinks are not followed: the diff shows `symlink -> <target>` as text and the path is tier 2. Sensitive
 ignored files such as `.env` are included and redacted as `<contenido redactado>` plus a SHA-256 before the
-diff reaches the reviewer; ordinary ignored build output is left out. Binary and large (>400 KB) changes
+diff reaches the reviewer, including under `docs/` and `tests/`; ordinary ignored build output is left out.
+Binary and large (>400 KB) changes
 are opaque tier 2 changes represented by kind, size and SHA-256, not content. A hardlink to an external file
 cannot be distinguished by `lstat` and remains outside this check.
 
 ### A review that converges: the findings ledger
 
-Every blocker a design review reports is recorded in `.speckfish/ledger.jsonl` (append-only). Per scope (`<feature>/doc` for `revise`, `<feature>/<chunk>` for chunk reviews):
+Every blocker a design review reports is recorded in `.speckfish/ledger.jsonl` (append-only). Per scope (`<feature>/doc` for `revise`, `<feature>/<run>/chunk-<n>` for chunk reviews):
+The agent cannot close a finding by editing the private `~/.speckfish/ledger-decisions.json` or an interactive
+`decision-queue.md`; both are snapshotted and restored around the agent, and the step fails if that happens.
 
 - **At most 3 review rounds.** The next one is refused and the scope is parked instead of iterating again. It replaces the loose counter `advance` used (`--max-rounds` still caps it lower).
 - **No repeats.** A finding is the same as a registered one when it names the same file and shares at least 50 % of its words (Jaccard), or is of the same class and shares at least 20 %. A repeat is not sent to the agent that fixes again; if every blocker of a round is a repeat, nothing is sent and the scope stops.
