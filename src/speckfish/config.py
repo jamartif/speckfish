@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .store import read_json_cached, write_json_atomic
+from .store import read_json_cached, secure_dir, write_json_atomic
 
 STATE_DIR = ".speckfish"
 
@@ -332,7 +332,7 @@ class Config:
 
     def save(self) -> Path:
         p = self.path(self.root)
-        p.parent.mkdir(parents=True, exist_ok=True)
+        secure_dir(p.parent)
         data = asdict(self)
         data.pop("root", None)
         data.pop("egm_root_from_env", None)

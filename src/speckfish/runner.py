@@ -20,7 +20,7 @@ from . import decisions, ledger, proctree
 from .config import Config, agent_env, env_number, is_windows, norm
 from .harnesses import CopilotPolicyError, Harness, StepInvocation, copilot_allowed
 from .registry import missing_output
-from .store import file_lock, read_json_retry, write_json_atomic
+from .store import file_lock, read_json_retry, secure_dir, secure_open, write_json_atomic, write_text_atomic
 from .workspace import _git_dirty, feature_dir, git_snapshot, task_progress  # noqa: F401  (re-exported)
 
 
@@ -85,12 +85,13 @@ def new_run_id(cfg: Config | None = None) -> str:
     base = datetime.now().strftime("%Y%m%d-%H%M%S")
     if cfg is None:
         return base
-    cfg.runs_dir.mkdir(parents=True, exist_ok=True)
+    secure_dir(cfg.runs_dir)
     n = 1
     while True:
         rid = base if n == 1 else f"{base}-{n}"
         try:
-            (cfg.runs_dir / rid).mkdir()
+            (cfg.runs_dir / rid).mkdir(mode=0o700)
+            secure_dir(cfg.runs_dir / rid)
             return rid
         except FileExistsError:
             n += 1
@@ -98,8 +99,8 @@ def new_run_id(cfg: Config | None = None) -> str:
 
 def run_dir_for(cfg: Config, run_id: str) -> Path:
     d = cfg.runs_dir / run_id
-    (d / "artifacts").mkdir(parents=True, exist_ok=True)
-    (d / "logs").mkdir(parents=True, exist_ok=True)
+    secure_dir(d / "artifacts")
+    secure_dir(d / "logs")
     return d
 
 
@@ -132,10 +133,8 @@ def _private_prompt_file(inv: StepInvocation) -> Iterator[None]:
         yield
         return
     path = Path(raw_path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(text, encoding="utf-8")
-    with contextlib.suppress(OSError):
-        path.chmod(0o600)
+    with secure_open(path) as handle:
+        handle.write(text)
     try:
         yield
     finally:
@@ -181,13 +180,14 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
         # and the progress line must not be left running
         meter.stop()
         message = f"cannot launch {inv.argv[0]}: {e}"
-        log_path.write_text("$ " + " ".join(inv.argv) + "\n\n" + message + "\n", encoding="utf-8")
+        with secure_open(log_path) as handle:
+            handle.write("$ " + " ".join(inv.argv) + "\n\n" + message + "\n")
         return 127, "", message, time.time() - started, False, False
     # Windows: one job for the whole tree, so a single call can stop it (and the OS does if we die)
     job = proctree.start(proc) if is_windows() else None
     out_chunks: list[str] = []
     err_chunks: list[str] = []
-    log = log_path.open("w", encoding="utf-8")
+    log = secure_open(log_path)
     log.write("$ " + " ".join(inv.argv) + "\n\n")
     stdin_text = getattr(inv, "stdin", None)
     if stdin_text is not None:
@@ -374,7 +374,7 @@ def _start_exit_watchdog(proc: subprocess.Popen, job: proctree.Job | None, activ
             if not activity["final"] or time.time() - activity["t"] < limit:
                 continue
             report = log_path.with_suffix(".hang.txt")
-            with contextlib.suppress(Exception), report.open("w", encoding="utf-8") as fh:
+            with contextlib.suppress(Exception), secure_open(report) as fh:
                 fh.write(f"agent pid {proc.pid}, alive={proc.poll() is None}; it sent its final event "
                          f"{time.time() - activity['t']:.0f}s ago and execute() had not returned.\n"
                          f"Where every thread of speckfish was:\n\n")
@@ -689,7 +689,7 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
     # a batch runs the same step once per feature: each one needs its own folder and log or they overwrite
     label = artifact_name or step
     artifact_dir = run_dir / "artifacts" / label
-    artifact_dir.mkdir(parents=True, exist_ok=True)
+    secure_dir(artifact_dir)
     # the timeout belongs to the kind of step, not to its label
     timeout = timeout or int(cfg.timeouts.get(timeout_key(kind), 600))
     inv = harness.build(kind=kind, prompt=prompt, cwd=cwd, artifact_dir=artifact_dir,
@@ -802,7 +802,7 @@ def run_interactive(cfg: Config, harness: Harness, step: str, prompt: str, cwd: 
     trust.require(cfg, egm_root)
     run_dir = run_dir_for(cfg, run_id)
     artifact_dir = run_dir / "artifacts" / step
-    artifact_dir.mkdir(parents=True, exist_ok=True)
+    secure_dir(artifact_dir)
     inv = harness.build_interactive(kind=kind, prompt=prompt, cwd=cwd,
                                     artifact_dir=artifact_dir, egm_root=egm_root)
     if dry_run:
@@ -812,9 +812,8 @@ def run_interactive(cfg: Config, harness: Harness, step: str, prompt: str, cwd: 
     started_at = datetime.now().isoformat(timespec="seconds")
     ledger_before = ledger.snapshot(Path(cwd))
     log_path = run_dir / "logs" / f"{step}.log"
-    log_path.write_text("$ " + " ".join(inv.argv) + "\n\n"
-                        "(interactive: the transcript lives in the operator terminal)\n",
-                        encoding="utf-8")
+    write_text_atomic(log_path, "$ " + " ".join(inv.argv) + "\n\n"
+                      "(interactive: the transcript lives in the operator terminal)\n", private=True)
     started = time.time()
     try:
         proc = subprocess.Popen(inv.argv, cwd=str(cwd),

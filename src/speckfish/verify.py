@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import proctree
 from .config import set_verify_consent, verify_env
-from .store import write_json_atomic, write_text_atomic
+from .store import secure_dir, write_json_atomic, write_text_atomic
 
 PROVEN, PASSING, VACUOUS, FAILING, NOT_RUN = "proven", "passing", "vacuous", "failing", "not-run"
 # the agent changed (or added) a task's `check:` during the chunk: a check it rewrote proves nothing
@@ -241,7 +241,7 @@ def _safe(task_id: str) -> str:
 
 def evidence_dir(runs_dir: Path, rid: str, feature: str) -> Path:
     d = Path(runs_dir) / rid / "artifacts" / f"verify-{feature}"
-    d.mkdir(parents=True, exist_ok=True)
+    secure_dir(d)
     return d
 
 

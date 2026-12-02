@@ -14,6 +14,7 @@ from __future__ import annotations
 import contextlib
 import json
 import os
+import stat
 import time
 import uuid
 from collections.abc import Iterator
@@ -21,18 +22,69 @@ from pathlib import Path
 from typing import Any
 
 _CACHE: dict[str, tuple[tuple[int, int, int], Any]] = {}
+_UMASK = os.umask(0)
+os.umask(_UMASK)                                  # read it once without changing the caller's later writes
+_DEFAULT_FILE_MODE = 0o666 & ~_UMASK
 
 
-def write_json_atomic(path: Path, data: object, **dumps: Any) -> None:
-    """Write `data` as JSON so that readers see the old file or the new one, never half of it."""
+def _private(path: Path) -> bool:
+    return ".speckfish" in path.parts
+
+
+def secure_dir(path: Path) -> Path:
+    """Create a directory below `.speckfish` as `0700` on POSIX; Windows uses its owner ACL."""
     path = Path(path)
-    dumps.setdefault("indent", 2)
-    dumps.setdefault("ensure_ascii", False)
-    text = json.dumps(data, **dumps)
-    path.parent.mkdir(parents=True, exist_ok=True)
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name == "nt" or ".speckfish" not in path.parts:
+        return path
+    for candidate in (path, *path.parents):
+        with contextlib.suppress(OSError):
+            os.chmod(candidate, 0o700)
+        if candidate.name == ".speckfish":
+            break
+    return path
+
+
+def secure_file(path: Path) -> Path:
+    """Narrow a speckfish-owned file to `0600` on POSIX; Windows keeps its owner ACL."""
+    path = Path(path)
+    if os.name != "nt" and path.exists():
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)
+    return path
+
+
+def secure_open(path: Path, mode: str = "w") -> Any:
+    """Open a speckfish-owned file with `O_EXCL` and mode `0600` before any content is written."""
+    path = Path(path)
+    secure_dir(path.parent)
+    if path.exists():
+        path.unlink()
+    fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+    return os.fdopen(fd, mode, encoding="utf-8")
+
+
+def _atomic(path: Path, data: str | bytes, *, private: bool | None, encoding: str | None) -> None:
+    path = Path(path)
+    is_private = _private(path) if private is None else private
+    if is_private:
+        secure_dir(path.parent)
+    else:
+        path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    fd = os.open(tmp, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
     try:
-        tmp.write_text(text, encoding="utf-8")
+        with os.fdopen(fd, "wb") as handle:
+            handle.write(data.encode(encoding or "utf-8") if isinstance(data, str) else data)
+        if os.name != "nt":
+            if is_private:
+                mode = 0o600
+            else:
+                try:
+                    mode = stat.S_IMODE(path.stat().st_mode)
+                except OSError:
+                    mode = _DEFAULT_FILE_MODE
+            os.chmod(tmp, mode)
         for attempt in range(5):
             try:
                 os.replace(tmp, path)
@@ -47,29 +99,21 @@ def write_json_atomic(path: Path, data: object, **dumps: Any) -> None:
             tmp.unlink()
 
 
-def write_text_atomic(path: Path, text: str) -> None:
+def write_json_atomic(path: Path, data: object, private: bool | None = None, **dumps: Any) -> None:
+    """Write `data` as JSON so that readers see the old file or the new one, never half of it."""
     path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        tmp.write_text(text, encoding="utf-8")
-        os.replace(tmp, path)
-    finally:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
+    dumps.setdefault("indent", 2)
+    dumps.setdefault("ensure_ascii", False)
+    _atomic(path, json.dumps(data, **dumps), private=private, encoding="utf-8")
 
 
-def write_bytes_atomic(path: Path, data: bytes) -> None:
+def write_text_atomic(path: Path, text: str, private: bool | None = None) -> None:
+    _atomic(Path(path), text, private=private, encoding="utf-8")
+
+
+def write_bytes_atomic(path: Path, data: bytes, private: bool | None = None) -> None:
     """Like write_text_atomic, byte for byte: no newline translation (a CRLF file stays CRLF)."""
-    path = Path(path)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
-    try:
-        tmp.write_bytes(data)
-        os.replace(tmp, path)
-    finally:
-        with contextlib.suppress(OSError):
-            tmp.unlink()
+    _atomic(Path(path), data, private=private, encoding=None)
 
 
 @contextlib.contextmanager
@@ -92,7 +136,7 @@ def file_lock(path: Path, timeout: float = 10.0, stale: float = 60.0) -> Iterato
     held = False
     while True:
         try:
-            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY)
+            fd = os.open(str(lock), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.close(fd)
             held = True
             break

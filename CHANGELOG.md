@@ -5,6 +5,10 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Run files are private from the moment they are created.** On POSIX, `.speckfish`, runs, logs,
+  artifacts and evidence folders are `0700`; logs, prompts, evidence, `state.json`, result and metadata
+  files, and their atomic temporaries are opened `0600` before any content is written. Windows relies on
+  the owner ACL instead of POSIX mode bits, and project files outside `.speckfish` keep their mode.
 - **The findings ledger is now control state.** An agent step that changes, creates, truncates or deletes
   `.speckfish/ledger.jsonl` fails and the exact previous content is restored. Human outcomes live in
   `~/.speckfish/ledger-decisions.json` (mode `0600`) and are only written from a confirmed terminal session;
