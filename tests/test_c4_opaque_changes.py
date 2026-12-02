@@ -64,6 +64,22 @@ def test_a_stable_binary_is_not_a_chunk_change(tmp_path):
     assert changes is not None and "tool.bin" not in changes
 
 
+def test_a_dirty_tracked_binary_rewritten_with_the_same_bytes_is_not_a_change(tmp_path):
+    repo = _repo(tmp_path / "repo")
+    binary = repo / "tool.bin"
+    binary.write_bytes(b"\x00original")
+    subprocess.run(["git", "add", "tool.bin"], cwd=repo, check=True)
+    subprocess.run(["git", "commit", "-q", "-m", "binary"], cwd=repo, check=True)
+    changed = b"\x00changed"
+    binary.write_bytes(changed)
+    base = R.capture(repo)
+    assert base is not None and "tool.bin" in base.dirty
+    binary.write_bytes(changed)                          # same bytes, new metadata only
+    changes = R.diff_since(base)
+    assert changes is not None and "tool.bin" not in changes
+    assert R.classify_diff(changes).tier == R.DOC
+
+
 def test_large_text_and_binary_are_distinguished(tmp_path):
     repo = _repo(tmp_path / "repo")
     (repo / "big.txt").write_bytes(b"a" * (R._MAX_FILE + 1))
