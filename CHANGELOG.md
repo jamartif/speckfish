@@ -5,6 +5,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **`go --fallback` now covers the whole chain.** The choice applies to `specify` and the split inventory,
+  not only to batches and `advance`; once the primary harness runs out of quota or credentials, the chosen
+  fallback stays selected for the remaining steps and features of that `go`.
 - **Development: `go` and `next` have a true end-to-end test.** A fake harness runs through the real CLI,
   flow, runner and validators, writing `spec.md`, `plan.md`, `tasks.md`, the review report and the drift
   report. The test covers a full `go` chain and a single-step `next` without invoking an agent.
