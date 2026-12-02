@@ -404,6 +404,11 @@ class Shell:
                                  others, default=len(others) - 1) or ""
         language = self.ask(f"Language of the documents [{cfg.language}]: ").strip().lower() or cfg.language
         cfg.harness, cfg.language, cfg.fallback = choice, language, fallback
+        cfg.harness_source = "user"
+        cfg.fallback_source = "user" if fallback else "auto"
+        from .config import set_project_choice
+        set_project_choice("harness", cfg.root, choice)          # ~/.speckfish: cloned repos cannot choose agents
+        set_project_choice("fallback", cfg.root, fallback or None)
         cfg.save()
         self.say(f"Initialising with {choice}…")
         try:
@@ -587,11 +592,14 @@ class Shell:
         if save:
             cfg = self.cfg()
             cfg.harness = value
+            cfg.harness_source = "user"
+            from .config import set_project_choice
+            set_project_choice("harness", cfg.root, value)       # ~/.speckfish, not .speckfish/config.json
             if unsafe_accepted:
                 from .config import set_unsafe_consent
                 set_unsafe_consent(cfg.root, True)      # they just confirmed it: kept in ~/.speckfish, not the repo
             cfg.save()
-            where = "saved in .speckfish/config.json" + (
+            where = "saved in ~/.speckfish/harness.json (not in the repository)" + (
                 "; that you accept it is kept in ~/.speckfish, not in the repo" if unsafe_accepted else "")
         self.say(f"harness = {value}  ({where}{'' if save else '; add --save to keep it'})")
         self.offer_skills(value)
