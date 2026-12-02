@@ -186,7 +186,8 @@ def test_generate_uses_one_fence_for_every_file(tmp_path):
 def test_the_permission_rule_is_written_in_a_form_bash_keeps(cmd, expected, monkeypatch):
     monkeypatch.setattr(E.shutil, "which", lambda name: None)
     text = E.claude_command("review", E.STEPS["review"], cmd)
-    assert f"allowed-tools: Bash({expected}:*)" in text and f"`{expected} review" in text
+    assert f"allowed-tools: Bash({expected} slash review:*)" in text
+    assert f"`{expected} slash review" in text
     assert "\\" not in text.split("---")[1]
 
 

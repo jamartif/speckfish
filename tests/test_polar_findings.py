@@ -78,8 +78,10 @@ def test_another_agents_skills_do_not_count_and_neither_do_speckfishs_own_comman
 def test_a_step_is_not_launched_at_a_skill_that_is_missing(tmp_path, check_skills):
     _touch(tmp_path, ".claude/skills/speckit-implement/SKILL.md")   # set up for Claude...
     cfg = _cfg(tmp_path)
+    cfg.unsafe = True
     launched = []
     h = CodexHarness(cfg)
+    cfg.allowed_shell = frozenset({"plan"})
     h.build = lambda **k: launched.append(1)                         # ...and run with codex
     with pytest.raises(SystemExit) as e:
         R.run_step(cfg, h, "implement-x", "p", tmp_path, "rid", None, kind="implement", stream=False,
@@ -92,7 +94,8 @@ def test_a_step_is_not_launched_at_a_skill_that_is_missing(tmp_path, check_skill
 
 def test_the_check_does_not_get_in_the_way(tmp_path, check_skills, monkeypatch):
     cfg = _cfg(tmp_path)
-    h = CodexHarness(cfg)
+    cfg.allowed_shell = frozenset({"plan"})
+    h = ClaudeHarness(cfg)
     # --dry-run only shows the command: it must work before anything is installed
     res = R.run_step(cfg, h, "plan", "p", tmp_path, "rid", None, kind="plan", dry_run=True)
     assert res.ok and res.error == "dry-run"
@@ -105,7 +108,7 @@ def test_the_check_does_not_get_in_the_way(tmp_path, check_skills, monkeypatch):
     R.require_skill(h, tmp_path, "implement")
     monkeypatch.delenv("SPECKFISH_SKIP_SKILL_CHECK")
     # and once installed it passes
-    _touch(tmp_path, ".agents/skills/speckit-implement/SKILL.md")
+    _touch(tmp_path, ".claude/skills/speckit-implement/SKILL.md")
     R.require_skill(h, tmp_path, "implement")
 
 
@@ -195,6 +198,7 @@ class Talker(ClaudeHarness):
 
 def test_run_step_keeps_the_agents_message_and_its_blocked_lines(tmp_path):
     cfg = _cfg(tmp_path)
+    cfg.allowed_shell = frozenset({"plan"})
     h = Talker(cfg)
     h.said = POLAR_MESSAGE
     res = R.run_step(cfg, h, "implement", "p", tmp_path, "rid", None, stream=False, progress=False,

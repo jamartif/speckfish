@@ -8,7 +8,15 @@ from pathlib import Path
 
 from . import decisions, prompts, toolchain
 from .config import STATE_DIR, Config, find_git, norm, run_cmd, which
-from .harnesses import REGISTRY, CopilotPolicyError, Harness, copilot_allowed, get_harness
+from .harnesses import (
+    REGISTRY,
+    CodexPolicyError,
+    CopilotPolicyError,
+    Harness,
+    codex_allowed,
+    copilot_allowed,
+    get_harness,
+)
 from .runner import StepResult, new_run_id, run_dir_for, run_interactive, run_step
 from .store import read_json_cached, write_json_atomic
 
@@ -375,9 +383,15 @@ def find_feature(cfg: Config, wanted: str) -> Path:
     raw = (wanted or "").strip().strip('"').strip("'")
     if not raw:
         raise SystemExit("empty --feature value")
+    root = cfg.root.resolve()
     for cand in (Path(raw), cfg.root / raw):
         if cand.is_dir():
-            return cand.resolve()
+            try:
+                target = cand.resolve()
+                target.relative_to(root)
+            except (OSError, ValueError) as exc:
+                raise SystemExit(f"feature path is outside the project: {raw}") from exc
+            return target
     specs_dir = cfg.root / "specs"
     if not specs_dir.is_dir():
         raise SystemExit("no specs/ directory here: run `speckfish specify` first")
@@ -390,7 +404,12 @@ def find_feature(cfg: Config, wanted: str) -> Path:
             raise SystemExit(f"--feature {raw!r} matches {len(hits)} features ({', '.join(hits)}): "
                              f"use the full name or the number")
         if hits:
-            return (specs_dir / hits[0]).resolve()
+            target = (specs_dir / hits[0]).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError as exc:
+                raise SystemExit(f"feature path is outside the project: {raw}") from exc
+            return target
     raise SystemExit(f"feature not found: {raw}. Available: {', '.join(names) or 'none'}")
 
 
@@ -483,6 +502,8 @@ def run_batch(cfg: Config, action: str, features: list[Path], h: Harness, rid: s
     alt = _fallback_for(cfg, fallback)
     if alt is not None and alt.name == "copilot" and not copilot_allowed(action):
         raise CopilotPolicyError(action)
+    if alt is not None and alt.name == "codex" and not codex_allowed(action):
+        raise CodexPolicyError(action)
     skipped = [f.name for f in features if skip and skip(f)]
     todo = [f for f in features if f.name not in skipped]
     out: dict = {"run_id": rid, "action": action, "harness": h.name, "steps": {},

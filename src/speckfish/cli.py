@@ -388,7 +388,7 @@ def exit_for(res: dict) -> int:
     return EXIT_OK
 
 
-GLOBAL_FLAGS_VALUE = {"--root", "--harness", "--model", "--fallback", "--permissions"}
+GLOBAL_FLAGS_VALUE = {"--root", "--harness", "--model", "--fallback", "--permissions", "--allow-shell"}
 GLOBAL_FLAGS_BOOL = {"--json", "--stream", "--quiet", "--dry-run", "--unsafe", "--allow-outside-root",
                      "--verbose"}
 
@@ -412,7 +412,8 @@ def normalize_argv(argv: list[str]) -> list[str]:
             head.append(a)
             i += 1
             continue
-        if a.startswith("--root=") or a.startswith("--harness=") or a.startswith("--permissions="):
+        if (a.startswith("--root=") or a.startswith("--harness=") or a.startswith("--permissions=")
+                or a.startswith("--allow-shell=")):
             head.append(a)
             i += 1
             continue
@@ -431,6 +432,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="if a step stops for quota/auth, retry it once with this harness")
     common.add_argument("--permissions", default=None,
                         help="scoped (default) or open: this run may use every tool at every step")
+    common.add_argument("--allow-shell", default=None,
+                        help="comma list of step kinds allowed to use a shell for this run, e.g. plan,tasks")
     common.add_argument("--model", default=None,
                         help="model passed to the agent CLI (default: the CLI's own choice)")
     common.add_argument("--unsafe", action="store_true",
@@ -639,6 +642,10 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--approve", action="store_true", help="accept it: what was parked goes on")
     mode.add_argument("--reject", action="store_true", help="refuse it: its ticked tasks are unticked so they are redone")
     sp.add_argument("--feature", default=None, help="number, name or path (default: the one that has that entry)")
+
+    sp = sub.add_parser("slash", help=argparse.SUPPRESS)
+    sp.add_argument("key", help=argparse.SUPPRESS)
+    sp.add_argument("input", nargs="?", default="", help=argparse.SUPPRESS)
 
     sub.add_parser("status", help="where every feature stands, what is next and what it cost")
 
@@ -1074,6 +1081,25 @@ def cmd_findings(run: Run) -> int:
     return EXIT_OK
 
 
+def cmd_slash(run: Run) -> int:
+    """Internal exact-action wrapper used by generated slash commands."""
+    from . import editors
+    args = run.args
+    spec = editors.STEPS.get(args.key)
+    if spec is None:
+        msg = f"unknown slash key: {args.key}"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return EXIT_ENV
+    if args.input and not args.input.startswith("@"):
+        msg = "slash input must be @.speckfish/input.md"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return EXIT_ENV
+    argv = ["--root", str(run.cfg.root), *spec["args"]]
+    if args.input:
+        argv.append(args.input)
+    return main(argv)
+
+
 def cmd_decide(run: Run) -> int:
     """Record a person's decision on an open entry of the decision queue."""
     import re
@@ -1203,7 +1229,7 @@ def cmd_config(run: Run) -> int:
         key = key.strip()
         allowed = {"harness", "model", "profile", "egm_root", "specify", "language", "fallback",
                    "permissions", "unsafe", "env_allowlist", "keep_runs", "fullscreen", "require_tools", "skip_tools",
-                   "verify", "verify_timeout", "verify_env_allowlist", "risk_paths"}
+                   "verify", "verify_timeout", "verify_env_allowlist", "allow_shell", "risk_paths"}
         if key.startswith("timeout."):
             step = key.split(".", 1)[1]
             if not value.strip().isdigit():
@@ -1260,6 +1286,16 @@ def cmd_config(run: Run) -> int:
             run.emit({"saved": norm(path), key: value},
                      f"saved {key}={value} for this project in ~/.speckfish/verify-env.json "
                      f"(not in the repository)")
+            return EXIT_OK
+        if key == "allow_shell":
+            from .config import set_shell_choices
+            kinds = frozenset(x.strip() for x in value.split(",") if x.strip())
+            path = set_shell_choices(cfg.root, kinds)
+            cfg.allowed_shell = kinds
+            cfg.save()
+            run.emit({"saved": norm(path), key: sorted(kinds)},
+                     f"saved allow_shell={','.join(sorted(kinds)) or 'none'} for this project in "
+                     f"~/.speckfish/shell.json (not in the repository)")
             return EXIT_OK
         if key in ("harness", "fallback", "permissions"):
             stored = "" if (key == "permissions" and value == "scoped") or value in ("", "none") else value
@@ -1640,7 +1676,8 @@ HANDLERS = {
     "features": cmd_features, "config": cmd_config, "runs": cmd_runs, "report": cmd_report,
     "show": cmd_show, "brainstorm": cmd_explore, "draft": cmd_explore,
     **{name: cmd_skill for name in SKILL_SPECS},
-    "implement": cmd_implement, "verify": cmd_verify, "risk": cmd_risk, "findings": cmd_findings, "decide": cmd_decide,
+    "implement": cmd_implement, "verify": cmd_verify, "risk": cmd_risk, "findings": cmd_findings,
+    "decide": cmd_decide, "slash": cmd_slash,
 }
 
 
@@ -1676,6 +1713,9 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_ENV
         cfg.permissions = args.permissions
         cfg.permission_source = "user"
+    if args.allow_shell:
+        kinds = frozenset(x.strip() for x in args.allow_shell.split(",") if x.strip())
+        cfg.allowed_shell = frozenset(set(cfg.allowed_shell) | set(kinds))
     if args.model:
         if not valid_model(args.model):
             msg = f"{args.model!r} is not a model name (letters, digits and . _ : / @ + - only)"
@@ -1728,6 +1768,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.fallback == "copilot" and fallback_kind not in ("review", "drift", "split"):
         print("warning: fallback copilot runs with all tools and all paths (--allow-all-tools "
               "--allow-all-paths); use it only if you accept that.", file=sys.stderr)
+    if args.cmd in ("go", "next") and not (getattr(args, "explain", False) or args.dry_run):
+        from . import execution_policy as EP
+        try:
+            EP.require_command_shell(cfg)
+        except SystemExit as e:
+            msg = str(e) or "shell consent required"
+            emit({"error": msg}, args.json, f"ERROR: {msg}")
+            return EXIT_ENV
     from . import progress as _progress
     _progress.ENABLED = not (getattr(args, "no_progress", False) or args.quiet or args.json)
     _progress.VERBOSE = bool(getattr(args, "verbose", False) or os.environ.get("SPECKFISH_VERBOSE") == "1")

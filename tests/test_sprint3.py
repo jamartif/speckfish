@@ -62,12 +62,15 @@ def test_read_only_steps_have_no_shell(tmp_path, kind):
 @pytest.mark.parametrize("kind", ["specify", "plan", "tasks", "implement", "analyze"])
 def test_other_steps_keep_the_full_toolset(tmp_path, kind):
     inv = ClaudeHarness(_cfg(tmp_path)).build(kind, "p", tmp_path, tmp_path, None, None, 60, None)
-    assert "--disallowedTools" not in inv.argv
-    assert {"Bash", "PowerShell"} <= set(_flag(inv.argv, "--allowedTools"))
+    if kind == "implement":
+        assert "--disallowedTools" not in inv.argv
+        assert {"Bash", "PowerShell"} <= set(_flag(inv.argv, "--allowedTools"))
+    else:
+        assert {"Bash", "PowerShell"} <= set(_flag(inv.argv, "--disallowedTools"))
 
 
 def test_permissions_open_restores_the_old_behaviour(tmp_path):
-    inv = ClaudeHarness(_cfg(tmp_path, permissions="open")).build(
+    inv = ClaudeHarness(_cfg(tmp_path, permissions="open", permission_source="user")).build(
         "review", "p", tmp_path, tmp_path, None, None, 60, None)
     assert "--disallowedTools" not in inv.argv
 
@@ -179,7 +182,7 @@ def test_claude_takes_the_prompt_on_stdin_not_in_argv(tmp_path):
 
 def test_codex_takes_the_prompt_on_stdin_not_in_argv(tmp_path):
     secret = "UNIQUE-CODEX-PROMPT-" + "x" * 500
-    inv = CodexHarness(_cfg(tmp_path)).build("plan", secret, tmp_path, tmp_path, None, None, 60, None)
+    inv = CodexHarness(_cfg(tmp_path)).build("implement", secret, tmp_path, tmp_path, None, None, 60, None)
     assert inv.stdin is not None and secret in inv.stdin
     assert inv.argv[-1] == "-"
     assert not any("UNIQUE-CODEX-PROMPT" in a for a in inv.argv)
@@ -220,6 +223,7 @@ def test_an_agent_that_never_reads_stdin_does_not_hang_the_step(tmp_path):
 
 def test_the_log_and_the_dry_run_still_show_the_prompt(tmp_path):
     cfg = _cfg(tmp_path)
+    cfg.allowed_shell = frozenset({"plan"})
     res = R.run_step(cfg, ClaudeHarness(cfg), "plan", "THE-PROMPT-TEXT", tmp_path, "rid", None,
                      dry_run=True, kind="plan")
     assert "THE-PROMPT-TEXT" in res.log and "stdin" in res.log
@@ -227,8 +231,9 @@ def test_the_log_and_the_dry_run_still_show_the_prompt(tmp_path):
 
 def test_codex_dry_run_shows_the_stdin_prompt_instead_of_argv(tmp_path):
     cfg = _cfg(tmp_path)
-    res = R.run_step(cfg, CodexHarness(cfg), "plan", "CODEX-DRY-RUN-PROMPT", tmp_path, "rid", None,
-                     dry_run=True, kind="plan")
+    cfg.unsafe = True
+    res = R.run_step(cfg, CodexHarness(cfg), "implement", "CODEX-DRY-RUN-PROMPT", tmp_path, "rid", None,
+                     dry_run=True, kind="implement")
     assert "CODEX-DRY-RUN-PROMPT" in res.log and "--- prompt (stdin) ---" in res.log
     assert not any("CODEX-DRY-RUN-PROMPT" in arg for arg in res.log.split("--- prompt (stdin) ---")[0].split())
 
@@ -245,6 +250,7 @@ def test_copilot_dry_run_shows_the_private_prompt_file(tmp_path):
 
 def test_budget_flags_coexist_with_each_prompt_transport(tmp_path):
     cfg = _cfg(tmp_path)
+    cfg.allowed_shell = frozenset({"plan"})
     prompt = "BUDGET-AND-PROMPT-" + "x" * 5_000
 
     claude = R.run_step(cfg, ClaudeHarness(cfg), "plan", prompt, tmp_path, "claude", None,

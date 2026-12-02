@@ -135,7 +135,7 @@ spec ↔ plan ↔ tasks gaps before you pay for a goldfish review.
 |---|---|---|
 | **Claude Code** | ✅ Verified end-to-end | `specify` → `plan` → `egm-review` (7 subagents via `Agent`) → `egm-drift-report`; verdict through `--json-schema`; ~$0.85-1.04 per review |
 | **GitHub Copilot CLI** | ✅ Verified for `implement` · ❌ rejected for other steps | Historical full review: **10 subagents**, 0 blockers with the `speckit` profile, 8 majors; 4.9 AI credits. The current policy allows Copilot only for `implement`, because its CLI cannot be scoped per step |
-| **Codex CLI** | ✅ Verified for the Spec Kit steps · ❌ not for the EGM review | With a local OpenAI-compatible provider (`nan.builders`, `deepseek-v4-flash`): `init`, `doctor`, `constitution` (2m27s), `specify --split` (inventory 75s, then 6-9 min per spec), `plan` (plan + research + data-model) and `tasks` (401 lines, 139 tasks). The EGM review **did not converge**: it wrote two stage reports and then looped on `collab: SpawnAgent / Wait` (killed at 10 min). Requires `wire_api = "responses"`, and 0.169 ignores `--sandbox workspace-write`, so the adapter bypasses approvals. |
+| **Codex CLI** | ✅ Verified for `implement` · ❌ rejected for other steps | The adapter has no safe per-step profile: current policy permits Codex only for `implement`, after the existing `unsafe` consent. It is rejected in `review`, `drift`, `split`, Spec Kit steps and their fallbacks. |
 
 `speckfish` counts the subagents launched by each run (Claude: `subagent_stats.spawned`;
 Copilot: `subagent.started` events) and stores it in the step result. That is the evidence that
@@ -143,9 +143,8 @@ a review was a real Goldfish review and not a same-context review.
 
 **Harness vs provider — two different things.** The *harness* is the agent CLI that runs a step
 (`claude`, `copilot`, `codex`). The *provider* is where its model comes from. Running `codex` against
-`nan.builders` is still `--harness codex`: nan only decides which model answers. That combination is
-verified for the Spec Kit steps above and **not** for the EGM review, because the review depends on an
-agent that coordinates subagents (see the table).
+`nan.builders` is still `--harness codex`: nan only decides which model answers. Under the current
+policy Codex is used only for `implement`; use Claude for Spec Kit and review steps.
 
 EGM documents its Copilot adapter as **experimental** (reviewer isolation unverified by Google).
 `speckfish` does not fix that: it records it.
@@ -368,6 +367,12 @@ speckfish runs these itself (no agent), from the project root, and classifies ea
 
 The tier comes from the changed paths and from the added lines, so password hashing, session cookies, token signing or a secret assigned in `src/app.py` are tier 2 too. Names are matched as whole words (`auth_service.py` is auth, `author.py` is not) and test files are tier 1. Nothing the prompt or the agent says can lower a tier; `config risk_paths="src/legacy/*,ledger/"` (comma list) can only add tier-2 patterns.
 
+Symlinks are not followed: the diff shows `symlink -> <target>` as text and the path is tier 2. Sensitive
+ignored files such as `.env` are included and redacted as `<contenido redactado>` plus a SHA-256 before the
+diff reaches the reviewer; ordinary ignored build output is left out. Binary and large (>400 KB) changes
+are opaque tier 2 changes represented by kind, size and SHA-256, not content. A hardlink to an external file
+cannot be distinguished by `lstat` and remains outside this check.
+
 ### A review that converges: the findings ledger
 
 Every blocker a design review reports is recorded in `.speckfish/ledger.jsonl` (append-only). Per scope (`<feature>/doc` for `revise`, `<feature>/<chunk>` for chunk reviews):
@@ -451,7 +456,7 @@ When a step fails, the error is a sentence you can act on — never the agent's 
 ```
 FAILED  review  ·  6s  ·  exit 1
   ERROR  the agent ran out of quota (HTTP 429): You've hit your weekly limit · resets 8pm (Europe/Madrid)
-  fix: wait for the limit to reset, or run the same step with another agent (`--harness codex`).
+  fix: wait for the limit to reset, or run the same step with another agent (`--harness claude`).
        Nothing was lost: retry the same command.
 ```
 
@@ -466,10 +471,11 @@ Global flags accepted by every command (before or after the subcommand):
 | Flag | What it does |
 |---|---|
 | `--root <path>` | project root (default: cwd). `~` and `/c/…` are resolved on Windows |
-| `--harness claude\|copilot\|codex` | which agent CLI runs the steps (default: the first installed). Copilot is allowed only for `implement`; read-only steps reject it with exit 3 |
+| `--harness claude\|copilot\|codex` | which agent CLI runs the steps (default: the first installed). Copilot and Codex are allowed only for `implement`; read-only steps reject them with exit 3 |
 | `--model <name>` | forwarded to the agent CLI; otherwise the CLI picks its own |
 | `--json` | machine-readable output on stdout |
 | `--fallback <agent>` | if a step stops for quota or credentials, retry it once with this agent |
+| `--allow-shell kind[,kind]` | opt in a shell for exact step kinds in this run; saved per project with `config allow_shell=...` |
 | `--no-progress` / `--quiet` / `--dry-run` | silence the live line / the agent echo / run nothing, print the command |
 | `--verbose` | keep every action the agent takes on screen, not only the milestones |
 | `--unsafe` | accept an agent that runs with no sandbox (codex) for this run |
@@ -527,25 +533,25 @@ Global flags accepted by every command (before or after the subcommand):
 
 ### A complete worked example
 
-A 230-line requirements document with seven consolidated specs, run on a local OpenAI-compatible model
-(`codex --harness codex`), with the review moved to Claude because the EGM chain needs an agent that
-coordinates subagents:
+A 230-line requirements document with seven consolidated specs, run with Claude for the Spec Kit steps
+(with the required shell opt-in) and Copilot for `implement`:
 
 ```bash
 speckfish init --integration codex,copilot,claude
 speckfish config language=es
+speckfish config allow_shell=specify,plan,tasks
 
-speckfish constitution @constitution-template.md --harness codex      # 2m27s → 195 lines, 15 principles
+speckfish constitution @constitution-template.md --harness claude     # 2m27s → 195 lines, 15 principles
 speckfish specify @requirements.md --split --max-features 7 \
-        --inventory-only --harness codex                              # 75s → specs/features.json (7 features)
+        --inventory-only --harness claude                              # 75s → specs/features.json (7 features)
 # read specs/features.json, drop or merge what you disagree with, then:
-speckfish specify --split --only 4,5,6,7 --harness codex              # ~8 min per feature, resumable
+speckfish specify --split --only 4,5,6,7 --harness claude             # ~8 min per feature, resumable
 
 speckfish plan "C# .NET 10, Minimal API, PostgreSQL, xUnit" \
-        --all-features --harness codex                                # plan.md + research.md + data-model.md
-speckfish tasks --all-features --harness codex                        # tasks.md (401 lines, 139 tasks measured)
+        --all-features --harness claude                               # plan.md + research.md + data-model.md
+speckfish tasks --all-features --harness claude                       # tasks.md (401 lines, 139 tasks measured)
 
-speckfish review specs/001-*/plan.md --harness claude                 # review: Claude or Codex
+speckfish review specs/001-*/plan.md --harness claude                 # review: Claude
 speckfish report                                                      # verdict + counts + where the report is
 
 speckfish implement --feature 001 --harness copilot --yes             # code + tests, one feature at a time
@@ -700,7 +706,7 @@ which folder to work on. A missing feature fails with the list of what exists in
 | `--skip-existing` | skip the ones that already have this step's artifact |
 
 ```bash
-speckfish tasks --only 2,4 --harness codex        # redo just these
+speckfish tasks --only 2,4 --harness claude       # redo just these (with allow_shell)
 speckfish tasks --from-feature 4 --skip-existing  # carry on where it stopped
 speckfish review --only 1 --harness claude        # review one feature
 ```
@@ -710,8 +716,8 @@ To run a step over **every** feature, `plan`, `tasks` and `analyze` accept `--al
 (earlier features stay done, so a re-run only redoes what is missing):
 
 ```bash
-speckfish plan "C# .NET 10" --all-features --harness codex
-speckfish tasks --all-features --harness codex
+speckfish plan "C# .NET 10" --all-features --harness claude
+speckfish tasks --all-features --harness claude
 ```
 
 ```
@@ -730,20 +736,19 @@ reviewed on its own.
 otherwise), so a whole project is one command instead of a shell loop:
 
 ```bash
-speckfish review --all-features --harness claude      # Claude or Codex for review
+speckfish review --all-features --harness claude      # Claude for review
 speckfish drift  --all-features --harness claude
 ```
 
 If the agent CLI runs out of quota mid-batch, `--fallback` finishes the feature with the other one:
 
 ```bash
-speckfish review --all-features --skip-existing --harness claude --fallback codex
+speckfish review --all-features --skip-existing --harness claude
 ```
 
 It only switches on quota/auth failures (a broken spec would fail on both), once per feature, and the
-summary names every switch: `fallback: 004-x -> codex (quota/auth on the primary harness)`. A Copilot
-fallback is refused for `review`, `drift`, `split` and other non-implement steps with exit 3; use Claude
-or Codex for those steps.
+summary names every switch. A Copilot or Codex fallback is refused for `review`, `drift`, `split` and other
+non-implement steps with exit 3; use Claude for those steps.
 
 `speckfish review` and `drift` also accept an explicit document/directory when you want just one:
 
@@ -771,8 +776,8 @@ A long split can stop halfway (a per-step timeout, a quota, a model that stalls)
 stopped without paying for the inventory again:
 
 ```bash
-speckfish specify --split --only 5,6,7 --harness codex     # these features, from specs/features.json
-speckfish specify --split --from-feature 5 --harness codex  # this one onwards
+speckfish specify --split --only 5,6,7 --harness claude     # these features, from specs/features.json
+speckfish specify --split --from-feature 5 --harness claude  # this one onwards
 ```
 
 Per-step timeouts are configurable, and generous by default (specify/plan/tasks 30 min, review 30 min,
@@ -780,7 +785,7 @@ implement 60 min) because a local model can take 8-9 minutes per spec:
 
 ```bash
 speckfish config timeout.specify=2400
-``` Harnesses without `--json-schema` (codex, copilot) answer in prose: the inventory is
+``` Harnesses without `--json-schema` (copilot) answer in prose: the inventory is
 recovered from the step log, preferring the richest `features` array over schemas or examples.
 
 ### Big briefs: split before specifying
@@ -873,6 +878,10 @@ Every generated file runs the real CLI in the integrated terminal and then tells
 `.speckfish/runs/<id>/state.json` and the Markdown reports, so the chat answer contains the verdict
 and costs instead of a guess. They never edit the documents themselves.
 
+Claude commands grant only their exact wrapper (`Bash(speckfish slash review:*)`, for example), so a
+review command cannot run `implement`. Run `speckfish editors --targets claude` after upgrading: commands
+generated by older releases keep the broad `Bash(speckfish:*)` rule until they are regenerated.
+
 Two details that matter:
 
 - The generated command is auto-detected: `speckfish` when the binary works, `python -m speckfish`
@@ -920,7 +929,7 @@ wire_api = "responses"
 ```bash
 export NAN_API_KEY=...          # read by the agent CLI, never by speckfish
 speckfish doctor --harness codex
-speckfish specify "a tiny JSON task CLI" --harness codex
+speckfish implement "a tiny JSON task CLI" --harness codex --yes   # Codex is implement-only
 ```
 
 Two things measured on codex-cli 0.169, both now handled by the adapter:
@@ -934,11 +943,10 @@ Two things measured on codex-cli 0.169, both now handled by the adapter:
 `speckfish` now also **verifies the artifact** instead of trusting the exit code: a `specify` run that
 writes no `specs/*/spec.md` is reported as a failure.
 
-Expect less than with Claude: `specify` and `plan` work (a 102-line spec in ~2 min on a cheap model);
-the EGM review is multi-stage and depends on the agent spawning subagents cooperatively — with a
-non-frontier model it wrote the first two stage reports and then looped on `SpawnAgent`/`Wait`.
-For the review, prefer Claude Code (or Codex where the EGM review is verified). Copilot is only for
-`implement`: read-only steps reject it rather than silently granting all tools and paths.
+Codex is now limited to `implement`; its historical Spec Kit experiments are not available through this
+adapter. Use Claude for `specify`, `plan`, `tasks`, `analyze`, `review`, `drift` and `split`.
+Copilot is also limited to `implement`: non-implement steps reject both rather than silently granting
+all tools and paths.
 
 ### Which agent runs, and which model
 
@@ -948,11 +956,11 @@ or your saved choice in `~/.speckfish/harness.json`, and defaults to `auto` = th
 installed, in this order: **claude → copilot → codex**. A `harness` in `.speckfish/config.json` is ignored:
 a repository cannot choose which agent runs on your machine. Copilot comes after Claude but is only
 accepted by `implement`; `review`, `drift`, `split` and other read-only steps reject it with exit 3, so
-choose Claude or Codex explicitly for those steps when Copilot is the only installed CLI.
+choose Claude explicitly for those steps when Copilot is the only installed CLI.
 
 | Question | How it is decided |
 |---|---|
-| Which agent runs `specify`/`plan`/`review` | `--harness claude\|copilot\|codex` (also accepted after the subcommand), `SPECKFISH_HARNESS`, or your choice in `~/.speckfish/harness.json`; default `auto`. A repository's `harness` is ignored. For read-only steps use Claude or Codex: Copilot is rejected with exit 3 |
+| Which agent runs `specify`/`plan`/`review` | `--harness claude\|copilot\|codex` (also accepted after the subcommand), `SPECKFISH_HARNESS`, or your choice in `~/.speckfish/harness.json`; default `auto`. A repository's `harness` is ignored. For Spec Kit and read-only steps use Claude; Copilot and Codex are rejected with exit 3 |
 | Which model | you do not choose one by default: the agent CLI uses its own default/pinned model. Force it with `--model <name>` (forwarded to `claude --model`, `copilot --model`, `codex --model`) |
 | What actually ran | every step records `harness` and `model` in `state.json` and `<step>.result.json`; the summary line prints `model: …` |
 
@@ -979,7 +987,8 @@ that takes over when the first one runs out of quota or credentials, stored in `
 (`--fallback` for one run). A `harness`, `fallback` or `permissions` in a cloned `.speckfish/config.json` is
 ignored with a note.
 
-**Codex needs your consent.** It runs with its sandbox and approvals off, so speckfish refuses it until you say so:
+**Codex needs your consent and is limited to `implement`.** It runs with its sandbox and approvals off, so
+speckfish refuses it until you say so:
 `speckfish config unsafe=true`, `--unsafe` for one run, or `SPECKFISH_UNSAFE=1`. The console asks when you choose it.
 
 ### Headless vs interactive
@@ -1017,7 +1026,7 @@ $ speckfish review --interactive
 | `0` | step succeeded / review without blockers |
 | `1` | review with blockers |
 | `2` | execution error (timeout, budget, missing report) |
-| `3` | incomplete environment (`doctor` fails), no quota or credentials, a corrupt `config.json`, an EGM that is not trusted, codex without consent, or Copilot requested for `review`/`drift`/`split` (and other non-implement steps) |
+| `3` | incomplete environment (`doctor` fails), no quota or credentials, a corrupt `config.json`, an EGM that is not trusted, codex without consent, Codex or Copilot requested for a non-implement step, or a Spec Kit step without an exact shell grant |
 | `130` | interrupted with Ctrl+C |
 
 ## Settings and environment variables
@@ -1034,6 +1043,7 @@ environment error instead of printing a traceback; unknown keys are ignored with
 | `language` | `en` | language of the generated documents |
 | `profile` | `speckit` | review criteria profile |
 | `permissions` | `scoped` | `scoped`: read-only steps (`review`, `drift`, the `--split` inventory) get no shell; `open`: every step gets every tool. Stored in `~/.speckfish/permissions.json`; a repo value is ignored |
+| `allow_shell` | — | exact step kinds allowed to use a shell for Spec Kit scripts. Stored in `~/.speckfish/shell.json`; a repo value is ignored |
 | `unsafe` | `false` | accept an agent that runs with no sandbox (codex). Saved for this project in `~/.speckfish/unsafe.json`, not in the repo: an `unsafe` inside `.speckfish/config.json` is ignored |
 | `env_allowlist` | — | `NAME,PREFIX_*`: the only variables the agent inherits (plus what it needs to start and its provider's) |
 | `keep_runs` | `50` | old run folders deleted after each command (`0` = never); a run `status` or `report` still needs is kept |
@@ -1082,10 +1092,13 @@ environment error instead of printing a traceback; unknown keys are ignored with
 speckfish runs agent CLIs that can read your repository and run commands as you, so it limits what they get
 and what reaches them. The short version (full model and CI advice in [SECURITY.md](SECURITY.md)):
 
-- **Read-only steps have no shell.** `review`, `drift` and the `--split` inventory run Claude with `Bash` and
-  `PowerShell` denied. Spec Kit steps and `implement` keep a shell: they need it. `config permissions=open`
-  turns the scoping off for you (stored in `~/.speckfish/permissions.json`); a repository's value is ignored.
-- **Codex is opt-in** (`config unsafe=true`): it runs with no sandbox.
+- **Shell is opt-in outside `implement`.** `review`, `drift`, `specify`, `plan`, `tasks`, `analyze` and the
+  other Spec Kit steps run Claude with `Bash` and `PowerShell` denied. A step that needs its scripts must be
+  granted with `--allow-shell kind[,kind]` for one run or `config allow_shell=...` in
+  `~/.speckfish/shell.json`; otherwise it fails with exit 3 before launching. `--allow-shell` explicitly
+  accepts execution **without a sandbox**; a repository's value is ignored. `permissions=open` is a separate
+  user-only global grant stored in `~/.speckfish/permissions.json`.
+- **Codex is opt-in** (`config unsafe=true`) and limited to `implement`; it runs there with no sandbox.
 - **EGM is pinned and trusted by hash.** `init` installs a verified version and trusts it; an EGM that comes
   with a repository is not loaded until you run `speckfish trust`.
 - **`@file` stays inside the project** unless you pass `--allow-outside-root`.
