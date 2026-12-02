@@ -14,6 +14,8 @@ States:
 from __future__ import annotations
 
 import contextlib
+import hashlib
+import json
 import os
 import re
 import subprocess
@@ -24,7 +26,7 @@ from dataclasses import dataclass
 from pathlib import Path
 
 from . import proctree
-from .config import verify_env
+from .config import set_verify_consent, verify_env
 from .store import write_json_atomic, write_text_atomic
 
 PROVEN, PASSING, VACUOUS, FAILING, NOT_RUN = "proven", "passing", "vacuous", "failing", "not-run"
@@ -33,6 +35,57 @@ CHECK_CHANGED = "check-changed"
 COUNTS_AS_DONE = (PROVEN, PASSING, VACUOUS)       # vacuous counts, with a warning (a failure under --strict)
 DEFAULT_TIMEOUT = 300
 _MAX_OUTPUT = 200_000
+
+
+def checks_hash(tasks: list[dict]) -> str:
+    """A stable hash of the exact, ordered `check:` strings in tasks.md."""
+    checks = [t.get("check") for t in tasks if t.get("check")]
+    raw = json.dumps(checks, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def consent_matches(cfg, tasks: list[dict]) -> bool:
+    """True when the person's saved consent covers exactly this list.
+
+    `None` is the in-memory/test form (`Config(root=..., verify=True)`): there is no persisted list to compare.
+    A loaded legacy record has an empty hash and therefore asks once before it is upgraded.
+    """
+    if not getattr(cfg, "verify", False):
+        return False
+    saved = getattr(cfg, "verify_consent_hash", None)
+    return saved is None or saved == checks_hash(tasks)
+
+
+def remember_consent(cfg, tasks: list[dict]) -> None:
+    digest = checks_hash(tasks)
+    set_verify_consent(cfg.root, True, digest)
+    cfg.verify = True
+    cfg.verify_consent_hash = digest
+
+
+def ensure_consent(cfg, tasks: list[dict], yes: bool = False) -> tuple[bool, str]:
+    """Ask for the exact check list when needed; `yes` accepts it for this run only."""
+    if not any(t.get("check") for t in tasks) or consent_matches(cfg, tasks):
+        return True, ""
+    if yes:
+        return True, ""
+    cmds = [t["check"] for t in tasks if t.get("check")]
+    listing = "\n".join(f"  $ {display_command(c)}" for c in dict.fromkeys(cmds))
+    msg = ("speckfish runs the check: commands of tasks.md outside any sandbox. Read them, then run again "
+           "with --yes (or accept them for this project: `speckfish config verify=true`)")
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        return False, msg
+    env_names = ", ".join(sorted(verify_env(getattr(cfg, "verify_env_allowlist", "")))) or "(none)"
+    print(f"speckfish will run these commands from tasks.md, outside any sandbox:\n{listing}\n"
+          f"environment: {env_names} (names only). --yes is not a sandbox.", file=sys.stderr)
+    try:
+        answer = input("Run them? [y/N] ").strip().lower()
+    except EOFError:
+        answer = ""
+    if answer not in ("y", "yes", "s", "si", "sí"):
+        return False, "not confirmed"
+    remember_consent(cfg, tasks)
+    return True, ""
 
 
 @dataclass
