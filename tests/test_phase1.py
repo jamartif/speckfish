@@ -381,7 +381,8 @@ def project(tmp_path):
 
 
 def test_go_implement_needs_yes(project, capsys):
-    code = C.main(["--root", str(project), "go", "an idea", "--implement"])
+    code = C.main(["--root", str(project), "--allow-shell",
+                   "specify,plan,tasks,analyze,revise", "go", "an idea", "--implement"])
     assert code == C.EXIT_ENV and "--yes" in capsys.readouterr().out
 
 

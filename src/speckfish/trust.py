@@ -25,9 +25,6 @@ from .config import Config, norm
 from .store import read_json_cached, write_json_atomic
 
 _SKIP_DIRS = {".git", "__pycache__", "node_modules"}
-_HASHES: dict[str, str] = {}
-
-
 def home_dir() -> Path:
     return Path(os.environ.get("SPECKFISH_HOME") or (Path.home() / ".speckfish"))
 
@@ -39,9 +36,6 @@ def store_path() -> Path:
 def tree_hash(path: Path) -> str:
     """sha256 over every file's relative path and bytes, in a fixed order, ignoring `.git` and caches."""
     root = Path(path).resolve()
-    key = str(root)
-    if key in _HASHES:
-        return _HASHES[key]
     digest = hashlib.sha256()
     for current, dirs, files in os.walk(root):
         dirs[:] = sorted(d for d in dirs if d not in _SKIP_DIRS)
@@ -53,8 +47,7 @@ def tree_hash(path: Path) -> str:
             except OSError:
                 digest.update(b"<unreadable>")
             digest.update(b"\0")
-    _HASHES[key] = digest.hexdigest()
-    return _HASHES[key]
+    return digest.hexdigest()
 
 
 def _load() -> dict:
@@ -65,7 +58,6 @@ def _load() -> dict:
 def record(path: Path, commit: str = "") -> dict:
     """Trust this checkout as it is now."""
     root = Path(path).resolve()
-    _HASHES.pop(str(root), None)
     entry = {"hash": tree_hash(root), "commit": commit, "at": datetime.now().isoformat(timespec="seconds")}
     store = dict(_load())
     store[str(root)] = entry
@@ -74,7 +66,7 @@ def record(path: Path, commit: str = "") -> dict:
 
 
 def forget_cache() -> None:
-    _HASHES.clear()
+    """Compatibility no-op: hashes are never cached across a trust decision."""
 
 
 def status(cfg: Config, egm: Path) -> tuple[bool, str]:

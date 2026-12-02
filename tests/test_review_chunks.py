@@ -146,7 +146,7 @@ def test_tier_2_reviews_and_parks_the_chunk_for_a_person(tmp_path, monkeypatch):
     assert res.ok and "risk 2" in res.verdict and "parked as Q1" in res.verdict
     assert ag.kinds.count("review") == 1
     (q,) = D.open_entries(feat, D.BLOCKING)
-    assert q.tasks == ["T001"] and "src/auth/login.py" in q.text and "[001-a/chunk-1]" in q.scope
+    assert q.tasks == ["T001"] and "src/auth/login.py" in q.text and "[001-a/rid/chunk-1]" in q.scope
     assert "chunk-1.diff" in q.text
 
 
@@ -201,7 +201,7 @@ def test_three_rounds_without_convergence_park_the_chunk(tmp_path, monkeypatch):
     assert res.ok and "parked as Q1" in res.verdict
     assert ag.kinds.count("review") == 3 and ag.kinds.count("fix") == 2, "no fourth review, no third fix"
     (q,) = D.open_entries(feat, D.BLOCKING)
-    assert q.tasks == ["T001"] and "did not converge" in q.text and q.scope == "T001 [001-a/chunk-1]"
+    assert q.tasks == ["T001"] and "did not converge" in q.text and q.scope == "T001 [001-a/rid/chunk-1]"
 
 
 def test_a_fix_pass_that_changes_nothing_parks_the_chunk(tmp_path, monkeypatch):

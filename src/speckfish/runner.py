@@ -16,9 +16,17 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import decisions, ledger, proctree
+from . import decisions, execution_policy, ledger, proctree
 from .config import Config, agent_env, env_number, is_windows, norm
-from .harnesses import CopilotPolicyError, Harness, StepInvocation, copilot_allowed
+from .harnesses import (
+    UNSAFE_HELP,
+    CodexPolicyError,
+    CopilotPolicyError,
+    Harness,
+    StepInvocation,
+    codex_allowed,
+    copilot_allowed,
+)
 from .registry import missing_output
 from .store import file_lock, read_json_retry, secure_dir, secure_open, write_json_atomic, write_text_atomic
 from .workspace import _git_dirty, feature_dir, git_snapshot, task_progress  # noqa: F401  (re-exported)
@@ -682,6 +690,13 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
     kind = kind or step_kind(_base_step(cfg, step))
     if harness.name == "copilot" and not copilot_allowed(kind):
         raise CopilotPolicyError(kind)
+    if harness.name == "codex" and not codex_allowed(kind):
+        raise CodexPolicyError(kind)
+    if harness.name == "codex" and not cfg.unsafe:
+        raise SystemExit(UNSAFE_HELP.format(name="codex"))
+    if (harness.name in ("claude", "codex", "copilot")
+            and execution_policy.require_shell(cfg, kind) and kind != "implement"):
+        print(execution_policy.shell_grant_line(kind), file=sys.stderr)
     trust.require(cfg, egm_root)             # before anything is created or launched
     if not dry_run:
         require_skill(harness, cwd, kind)
@@ -774,8 +789,15 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
         else:
             res.error = (f"the agent wrote nothing for {idle_limit}s yet stayed alive; stopped it and "
                          f"kept what it had already written")
-    touched = decisions.restore_changed(Path(cwd), queues)
-    if touched:
+    touched, restore_failures = decisions.restore_changed(Path(cwd), queues)
+    if restore_failures:
+        restored = [p for p in touched if p not in restore_failures]
+        details = "could not restore: " + ", ".join(restore_failures)
+        if restored:
+            details += "; restored: " + ", ".join(restored)
+        res.ok = False
+        res.error = "the agent edited the decision queue and " + details
+    elif touched:
         res.ok = False
         res.error = ("the agent edited the decision queue (" + ", ".join(Path(t).parent.name + "/" + Path(t).name
                                                                         for t in touched)
@@ -799,6 +821,13 @@ def run_interactive(cfg: Config, harness: Harness, step: str, prompt: str, cwd: 
     kind = step_kind(_base_step(cfg, step))
     if harness.name == "copilot" and not copilot_allowed(kind):
         raise CopilotPolicyError(kind)
+    if harness.name == "codex" and not codex_allowed(kind):
+        raise CodexPolicyError(kind)
+    if harness.name == "codex" and not cfg.unsafe:
+        raise SystemExit(UNSAFE_HELP.format(name="codex"))
+    if (harness.name in ("claude", "codex", "copilot")
+            and execution_policy.require_shell(cfg, kind) and kind != "implement"):
+        print(execution_policy.shell_grant_line(kind), file=sys.stderr)
     trust.require(cfg, egm_root)
     run_dir = run_dir_for(cfg, run_id)
     artifact_dir = run_dir / "artifacts" / step

@@ -19,7 +19,7 @@ from . import risk as RK
 from . import steps as S
 from . import verify as V
 from .config import Config, find_report, norm, parse_consolidated
-from .harnesses import CopilotPolicyError, copilot_allowed
+from .harnesses import CodexPolicyError, CopilotPolicyError, codex_allowed, copilot_allowed
 from .runner import StepResult, run_step
 from .store import read_json_cached, write_json_atomic
 from .workspace import (
@@ -602,6 +602,11 @@ def _chunk_number(folder: Path) -> int:
     return max(used, default=0) + 1
 
 
+def chunk_scope(name: str, rid: str, n: int) -> str:
+    """A ledger scope that cannot be reused by the next run's own `chunk-1`."""
+    return f"{name}/{rid}/chunk-{n}"
+
+
 def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult, base: RK.Baseline,
                   stream: bool, budget: float | None = None) -> StepResult:
     """Classify what the chunk changed (5.1) and review it as that tier says; the findings go to the ledger.
@@ -624,7 +629,7 @@ def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult
     folder = cfg.runs_dir / rid / "artifacts" / f"chunks-{name}"
     folder.mkdir(parents=True, exist_ok=True)
     n = _chunk_number(folder)
-    scope = f"{name}/chunk-{n}"
+    scope = chunk_scope(name, rid, n)
     where = f"{' '.join(ids)} [{scope}]"
     notes = [f"risk {risk.tier}"]
     egm = cfg.egm_path()
@@ -821,6 +826,8 @@ def run_with_fallback(cfg: Config, fallback: str | None, harness, call,
     if S._needs_fallback(res) and alt is not None:
         if alt.name == "copilot" and getattr(res, "kind", "") and not copilot_allowed(res.kind):
             raise CopilotPolicyError(res.kind)
+        if alt.name == "codex" and getattr(res, "kind", "") and not codex_allowed(res.kind):
+            raise CodexPolicyError(res.kind)
         if sticky is not None:
             sticky["alt"] = alt
         return call(alt), f"{harness.name} -> {alt.name}"
