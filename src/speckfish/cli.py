@@ -617,6 +617,9 @@ def build_parser() -> argparse.ArgumentParser:
     sp.add_argument("--feature", default=None, help="number, name or path (default: the current one)")
     sp.add_argument("--strict", action="store_true",
                     help="a check that already passed before the work (vacuous) also fails")
+    sp.add_argument("--yes", "-y", action="store_true",
+                    help="run the check: commands of tasks.md without asking (needed when there is no terminal, "
+                         "unless `config verify=true` was accepted for this project)")
     sp.add_argument("--run-id", default=None)
 
     sp = sub.add_parser("risk", help="risk tier (0 docs, 1 code, 2 sensitive) of what changed, decided by the diff")
@@ -723,6 +726,7 @@ def cmd_editors(run: Run) -> int:
         human.append(f"removed {len(gen['removed'])} stale command(s) from the old prefix")
     if gen["skipped"]:
         human += [f"skipped: {s['path']} ({s['reason']})" for s in gen["skipped"]]
+    human += [f"warning: {w}" for w in gen.get("warnings") or []]
     run.emit(gen, "\n".join(human))
     return EXIT_OK
 
@@ -978,7 +982,25 @@ def cmd_verify(run: Run) -> int:
     folder = V.evidence_dir(cfg.runs_dir, rid, feat.name)
     entries: dict[str, dict] = {}
     ticked = [t for t in tasks if t["done"]]
-    if any(t.get("check") for t in ticked):
+    cmds = [t["check"] for t in ticked if t.get("check")]
+    if cmds and not (getattr(args, "yes", False) or cfg.verify):
+        # the commands come from tasks.md, which may have arrived with a clone: a person says yes first
+        listing = "\n".join(f"  $ {c}" for c in dict.fromkeys(cmds))
+        if not (sys.stdin.isatty() and sys.stderr.isatty()):
+            msg = ("speckfish verify runs the check: commands of tasks.md outside any sandbox. Read them, then "
+                   "run again with --yes (or accept them for this project: `speckfish config verify=true`)")
+            run.emit({"error": msg, "commands": list(dict.fromkeys(cmds))}, f"{listing}\nERROR: {msg}")
+            return EXIT_ENV
+        print(f"speckfish verify will run these commands from tasks.md, outside any sandbox:\n{listing}",
+              file=sys.stderr)
+        try:
+            answer = input("Run them? [y/N] ").strip().lower()
+        except EOFError:
+            answer = ""
+        if answer not in ("y", "yes", "s", "si", "sí"):
+            run.emit({"error": "not confirmed"}, "nothing was run")
+            return EXIT_ENV
+    elif cmds:
         print("speckfish verify runs the commands written in tasks.md:", file=sys.stderr)
     for t in ticked:
         after = None
@@ -1212,6 +1234,13 @@ def cmd_config(run: Run) -> int:
                 set_unsafe_consent(cfg.root, on)      # in ~/.speckfish: a repository cannot grant it to itself
                 run.emit({"saved": "~/.speckfish/unsafe.json", key: on},
                          f"saved unsafe={str(on).lower()} for this project in ~/.speckfish/unsafe.json "
+                         f"(not in the repository)")
+                return EXIT_OK
+            if key == "verify":
+                from .config import set_verify_consent
+                set_verify_consent(cfg.root, on)      # in ~/.speckfish: the checks come from tasks.md
+                run.emit({"saved": "~/.speckfish/verify.json", key: on},
+                         f"saved verify={str(on).lower()} for this project in ~/.speckfish/verify.json "
                          f"(not in the repository)")
                 return EXIT_OK
             setattr(cfg, key, on)
@@ -1599,6 +1628,10 @@ def main(argv: list[str] | None = None) -> int:
             cfg.verify = True                  # `implement --strict` means `--verify` with the strict reading
     if getattr(args, "verify", False):
         cfg.verify = True
+    if cfg.verify_in_repo and not cfg.verify and args.cmd in ("implement", "go", "next"):
+        print("note: this repository's .speckfish/config.json asks for verify=true. It is ignored: the checks "
+              "are commands from tasks.md. Use --verify, or `speckfish config verify=true` to accept it for "
+              "this project (stored in ~/.speckfish).", file=sys.stderr)
     if getattr(args, "review_chunks", False):
         cfg.review_chunks = True
     from . import prompts as _prompts

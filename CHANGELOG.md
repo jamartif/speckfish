@@ -24,6 +24,17 @@ Done means evidence (PLAN.md, phase 4): speckfish runs the checks itself instead
 - **`speckfish verify [--feature X] [--strict]`** runs the checks of every ticked task and writes `verification.md` and `verify.json` (states, logs, traceability, `[MANUAL]` and `not-run` tasks). Exit `0` clean, `1` failing (or vacuous with `--strict`), `2` no `tasks.md`.
 - **Traceability, report only:** the `FR-xxx`, `SC-xxx` and `User Story N` ids of `spec.md` against the `refs` of the tasks; it lists requirements without a task and tasks without a requirement and never blocks.
 
+Fixes from the review of `--verify` and #66.
+
+- **A check the agent rewrites no longer proves anything.** `implement --verify` runs the `check:` that `tasks.md` had before the agent started. A check changed or added during the chunk is `check-changed` and the task is unticked. A task without a T-number whose text the agent changed is named in the verdict instead of being skipped silently.
+- **`verify` is consent, not repository config.** `config verify=true` is stored in `~/.speckfish/verify.json`, like `unsafe`; a `verify` key in `.speckfish/config.json` is ignored (with a note on `implement`, `go` and `next`). `speckfish verify` lists the commands and asks first; without a terminal it needs `--yes` or that consent (exit 3 otherwise, nothing run).
+- **Ctrl+C during a check** stops the check's whole process tree on POSIX too (it runs in its own session).
+- **`set_task_marks`** leaves a `tasks.md` that is not valid UTF-8 untouched and writes atomically, byte for byte.
+- **Spec ids are read the same way in tasks and in `spec.md`**: `User Story 2`, `us2`, `fr-1` and `FR-001` in any case, normalised.
+- **Slash commands:** the user's text is fenced with a random tag (`<user_text-…>`) chosen at `speckfish editors`, and the rule says a closing tag inside the text closes nothing. A `--cmd` path to `speckfish` is written with forward slashes (backslashes vanish in Claude Code's bash), replaced by `speckfish` when that is the same file on PATH, and a path with spaces is reported because the `Bash(…:*)` rule may not match it.
+- **`BLOCKED` lines that cannot be tied to tasks** (a step that never reached the agent) are reported instead of lost.
+- **The Windows Store `python` probe** caches only definite answers: a timeout is asked again.
+
 Converging review, computed risk and a decision queue (PLAN.md, phase 5).
 
 - **`speckfish risk [--base REF] [--json]`** and `risk.py`: the change decides its tier, never the agent. 0 docs only, 1 code, 2 auth/sessions/passwords, payments, migrations, CI, secrets and `.env`, deployment. Paths are matched as whole words (`author.py` is not auth), tests are tier 1, and added lines count too (password hashing, session cookies, token signing, a secret assigned in a generic file). `config risk_paths` only adds tier-2 patterns.

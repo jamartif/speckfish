@@ -255,7 +255,7 @@ def test_config_keys(tmp_path):
 # ---------------- speckfish verify ----------------
 
 def _verify(tmp_path, *extra) -> int:
-    return C.main(["--root", str(tmp_path), "--json", "verify", *extra])
+    return C.main(["--root", str(tmp_path), "--json", "verify", "--yes", *extra])
 
 
 def _record(tmp_path) -> Path:

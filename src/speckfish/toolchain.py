@@ -7,7 +7,6 @@ what it needs: a `gradlew` needs Java, a `package.json` needs node, and a new pr
 """
 from __future__ import annotations
 
-import functools
 import os
 import re
 import shutil
@@ -58,20 +57,31 @@ def from_plan(plan: Path) -> dict[str, str]:
     return out
 
 
-@functools.lru_cache(maxsize=64)
+_REAL: dict[tuple[str, str], bool] = {}
+
+
 def _real(tool: str, path: str | None) -> bool:
     """Is `path` the tool? `python` in WindowsApps is either the Store's stub (it opens the Store) or a real
     Python installed from the Store: only running it tells them apart. Other tools (winget, node...) live in
-    WindowsApps legitimately."""
+    WindowsApps legitimately.
+
+    Only definite answers are remembered: a timeout (a slow first start of the Store alias) or an OSError
+    is asked again next time instead of marking the tool missing for the rest of the process.
+    """
     if not path:
         return False
     if tool != "python" or "windowsapps" not in str(path).lower():
         return True
+    key = (tool, str(path))
+    if key in _REAL:
+        return _REAL[key]
     try:
-        return subprocess.run([path, "-c", "import sys"], capture_output=True, timeout=5,
-                              check=False).returncode == 0
+        ok = subprocess.run([path, "-c", "import sys"], capture_output=True, timeout=5,
+                            check=False).returncode == 0
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        return False                                  # transient: not cached
+    _REAL[key] = ok
+    return ok
 
 
 def _have(tool: str) -> bool:

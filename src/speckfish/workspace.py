@@ -4,6 +4,7 @@ from __future__ import annotations
 import itertools
 import json
 import re
+import sys
 from pathlib import Path
 
 
@@ -176,7 +177,20 @@ def open_manual(tasks: list[dict]) -> list[str]:
 _CHECK = re.compile(r"\bcheck:\s*`([^`]+)`", re.I)
 _CHECK_LINE = re.compile(r"^\s+check:\s*`([^`]+)`", re.I)
 # what a task cites from the spec: a user story, a functional requirement, a success criterion
-_REF = re.compile(r"\b(?:US\d+|FR-\d+|SC-\d+)\b")
+# one reading of spec ids for tasks.md and spec.md (trace.py uses it too): FR-1 / fr-001 / SC-2 / US3 /
+# "User Story 3", in any case, normalised to FR-001, SC-002, US3
+SPEC_REF = re.compile(r"\b(FR|SC)-0*(\d+)\b|\bUser\s+Story\s+0*(\d+)\b|\bUS0*(\d+)\b", re.I)
+
+
+def spec_refs(text: str) -> list[str]:
+    """The spec ids cited in `text`, normalised (`FR-001`, `SC-002`, `US3`), once each, in order."""
+    out = []
+    for m in SPEC_REF.finditer(text):
+        if m.group(1):
+            out.append(f"{m.group(1).upper()}-{int(m.group(2)):03d}")
+        else:
+            out.append(f"US{int(m.group(3) or m.group(4))}")
+    return list(dict.fromkeys(out))
 
 
 def _task_id(m: re.Match) -> str:
@@ -185,8 +199,8 @@ def _task_id(m: re.Match) -> str:
 
 
 def task_refs(text: str) -> list[str]:
-    """The `US1` / `FR-001` / `SC-002` ids cited in a task's text, once each, in order."""
-    return list(dict.fromkeys(_REF.findall(text)))
+    """The spec ids a task's text cites (`US1`, `User Story 2`, `fr-1`...), normalised, once each, in order."""
+    return spec_refs(text)
 
 
 def parse_tasks(path: Path) -> list[dict]:
@@ -229,8 +243,12 @@ def set_task_marks(path: Path, ticked: dict[str, bool]) -> list[str]:
 
     Same reading as `parse_tasks` (code blocks are skipped). Returns the ids whose mark changed.
     """
-    with open(path, encoding="utf-8", errors="replace", newline="") as f:
-        text = f.read()                  # newline="": a CRLF file stays CRLF
+    try:
+        # strict: a byte that is not UTF-8 would come back as U+FFFD for good. Such a file is left alone.
+        text = Path(path).read_bytes().decode("utf-8")
+    except (OSError, UnicodeDecodeError) as exc:
+        print(f"warning: {path} was not changed ({exc.__class__.__name__}: {exc})", file=sys.stderr)
+        return []
     out, changed, in_code = [], [], False
     for ln in text.splitlines(keepends=True):
         if _FENCE.match(ln):
@@ -242,8 +260,8 @@ def set_task_marks(path: Path, ticked: dict[str, bool]) -> list[str]:
             changed.append(_task_id(m))
         out.append(ln)
     if changed:
-        with open(path, "w", encoding="utf-8", newline="") as f:
-            f.write("".join(out))
+        from .store import write_bytes_atomic
+        write_bytes_atomic(Path(path), "".join(out).encode("utf-8"))      # atomic, and byte for byte
     return changed
 
 

@@ -300,19 +300,19 @@ def test_status_and_report_show_open_entries(tmp_path, capsys):
 
 def test_verify_exits_1_while_a_blocking_entry_is_open_and_says_so_in_the_record(tmp_path, capsys):
     feat = _feature(tmp_path, f"- [x] T001 Green check: `{PASS}`\n")
-    assert C.main(["--root", str(tmp_path), "--json", "verify"]) == C.EXIT_OK
+    assert C.main(["--root", str(tmp_path), "--json", "verify", "--yes"]) == C.EXIT_OK
     capsys.readouterr()
     D.add(feat, D.REVIEW_AFTER, "assumed UTC", "q.md", "clarify")
-    assert C.main(["--root", str(tmp_path), "--json", "verify"]) == C.EXIT_OK, "review-after never stops anything"
+    assert C.main(["--root", str(tmp_path), "--json", "verify", "--yes"]) == C.EXIT_OK, "review-after never stops anything"
     capsys.readouterr()
     D.add(feat, D.BLOCKING, "approve the migration", "plan.md", "T001")
-    assert C.main(["--root", str(tmp_path), "--json", "verify"]) == C.EXIT_BLOCKERS
+    assert C.main(["--root", str(tmp_path), "--json", "verify", "--yes"]) == C.EXIT_BLOCKERS
     out = json.loads(capsys.readouterr().out)
     assert out["ok"] is False and out["blocking"] == ["Q2"]
     record = Path(out["record"]).read_text(encoding="utf-8")
     assert "## Open decisions" in record and "Q2 [blocking] approve the migration" in record
     D.decide(feat, "Q2", True)
-    assert C.main(["--root", str(tmp_path), "--json", "verify"]) == C.EXIT_OK
+    assert C.main(["--root", str(tmp_path), "--json", "verify", "--yes"]) == C.EXIT_OK
 
 
 def test_go_exits_1_while_a_blocking_entry_is_open(tmp_path, monkeypatch):

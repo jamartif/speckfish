@@ -59,6 +59,19 @@ def write_text_atomic(path: Path, text: str) -> None:
             tmp.unlink()
 
 
+def write_bytes_atomic(path: Path, data: bytes) -> None:
+    """Like write_text_atomic, byte for byte: no newline translation (a CRLF file stays CRLF)."""
+    path = Path(path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    tmp = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    try:
+        tmp.write_bytes(data)
+        os.replace(tmp, path)
+    finally:
+        with contextlib.suppress(OSError):
+            tmp.unlink()
+
+
 @contextlib.contextmanager
 def file_lock(path: Path, timeout: float = 10.0, stale: float = 60.0) -> Iterator[bool]:
     """Exclusive lock around a read-modify-write of `path` (a `<path>.lock` file).
