@@ -81,3 +81,34 @@ def test_go_uses_fallback_for_the_split_inventory_and_reuses_it(tmp_path, monkey
     assert calls == ["main", "alt"]
     assert advanced == ["alt"]
     assert any("split" in item and "main -> alt" in item for item in out["switched"])
+
+
+def test_real_split_inventory_exposes_its_quota_kind(tmp_path, monkeypatch):
+    cfg = Config(root=tmp_path)
+    main, alt = NS(name="main"), NS(name="alt")
+    calls: list[tuple[str, str]] = []
+
+    def run_step(cfg_, harness, step, prompt, cwd, rid, egm, **kwargs):
+        calls.append((step, harness.name))
+        if harness.name == "main":
+            return StepResult(step=step, kind="split", ok=False, exit_code=3, duration_s=0.1,
+                              error_kind="quota", error="quota")
+        if step == "specify-split":
+            return StepResult(step=step, kind="split", ok=True, exit_code=0, duration_s=0.1,
+                              structured={"features": [{"title": "A", "description": "one feature"}]})
+        feature = tmp_path / "specs" / "001-a"
+        feature.mkdir(parents=True, exist_ok=True)
+        spec = feature / "spec.md"
+        spec.write_text("# spec\n", encoding="utf-8")
+        return StepResult(step=step, kind="specify", ok=True, exit_code=0, duration_s=0.1,
+                          structured={"spec_path": str(spec)})
+
+    monkeypatch.setattr(S, "run_step", run_step)
+    monkeypatch.setattr(S, "_fallback_for", lambda _cfg, _fallback: alt)
+    sticky: dict = {}
+    out, switched = flow._split_with_fallback(
+        cfg, "alt", main,
+        lambda hh: S.do_specify_split(cfg, "brief", "rid", hh, False, False, 3), sticky)
+    assert switched == "main -> alt"
+    assert out["harness"] == "alt" and out["specs"]
+    assert calls[0] == ("specify-split", "main") and calls[1] == ("specify-split", "alt")
