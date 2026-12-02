@@ -5,6 +5,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **`go --review-spec` asks Goldfish to review the feature spec before planning.** It runs EGM with
+  `Step=feature_spec` only for features that do not have `plan.md` yet; blockers or a failed review stop
+  the chain before planning. `--stage feature_spec` is accepted as an alias.
 - **`go --fallback` now covers the whole chain.** The choice applies to `specify` and the split inventory,
   not only to batches and `advance`; once the primary harness runs out of quota or credentials, the chosen
   fallback stays selected for the remaining steps and features of that `go`.

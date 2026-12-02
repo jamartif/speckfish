@@ -325,6 +325,9 @@ implements in chunks of `--chunk` tasks (default 5, each ticked in `tasks.md`), 
 implements once more. `--budget` stops before the next step and passes the remainder to every agent call (for example `--max-budget-usd` to Claude). Exit codes:
 `0` clean · `1` blockers left after the rounds · `2` a step failed · `3` quota, credentials or budget.
 
+`--review-spec` (or `--stage feature_spec`) runs a light EGM review of each spec before its plan. It only
+applies to features without `plan.md`; blockers stop the chain so the spec can be fixed first.
+
 `--fallback <agent>` covers the whole `go` chain: `specify`, split inventory, planning, tasks, analyze,
 review/revise, implementation and drift. After a quota or credential stop, the fallback stays selected for
 the remaining steps and features of that run.

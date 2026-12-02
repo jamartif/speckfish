@@ -600,6 +600,10 @@ def build_parser() -> argparse.ArgumentParser:
                     help="cut the brief into independent features (automatic for a long brief)")
     sp.add_argument("--no-split", dest="split", action="store_false", help="never cut the brief")
     sp.add_argument("--max-features", type=int, default=6)
+    sp.add_argument("--review-spec", action="store_true",
+                    help="run a light EGM review of each spec before planning it")
+    sp.add_argument("--stage", choices=("feature_spec",), default=None,
+                    help="alias for --review-spec (the light spec review before planning)")
     sp.add_argument("--budget", type=float, default=None,
                     help="stop before a step once this much was spent (usd or credits)")
     sp.add_argument("--no-init", action="store_true", help="do not run init when .specify is missing")
@@ -1520,6 +1524,7 @@ def cmd_go(run: Run) -> int:
         return refused
     out = flow.do_go(run.cfg, args.description, stack=args.stack, split=args.split,
                      max_features=args.max_features, budget=args.budget,
+                     review_spec=bool(args.review_spec or args.stage == "feature_spec"),
                      fallback=getattr(args, "fallback", None), harness=run.harness(),
                      stream=run.stream, dry_run=args.dry_run, init=not args.no_init,
                      **_flow_options(args))
