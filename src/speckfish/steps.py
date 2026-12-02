@@ -8,7 +8,7 @@ from pathlib import Path
 
 from . import decisions, prompts, toolchain
 from .config import STATE_DIR, Config, find_git, norm, run_cmd, which
-from .harnesses import REGISTRY, Harness, get_harness
+from .harnesses import REGISTRY, CopilotPolicyError, Harness, copilot_allowed, get_harness
 from .runner import StepResult, new_run_id, run_dir_for, run_interactive, run_step
 from .store import read_json_cached, write_json_atomic
 
@@ -481,6 +481,8 @@ def run_batch(cfg: Config, action: str, features: list[Path], h: Harness, rid: s
     Spec Kit itself handles a single feature per invocation, so N features mean N agent runs.
     """
     alt = _fallback_for(cfg, fallback)
+    if alt is not None and alt.name == "copilot" and not copilot_allowed(action):
+        raise CopilotPolicyError(action)
     skipped = [f.name for f in features if skip and skip(f)]
     todo = [f for f in features if f.name not in skipped]
     out: dict = {"run_id": rid, "action": action, "harness": h.name, "steps": {},

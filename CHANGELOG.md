@@ -5,6 +5,11 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Copilot is limited to `implement`.** Its CLI always runs with `--allow-all-tools --allow-all-paths`
+  and has no per-step profile. `review`, `drift`, `split` and any other non-implement step now reject it
+  with exit 3 and suggest Claude or Codex; a fallback to Copilot on a read-only step fails the same way
+  instead of silently gaining every tool. Step metadata records the effective harness and
+  `permission_source` (`user`, `repo` or `auto`).
 - **`--budget` now caps the agent call in progress.** The remaining chain budget is passed through every
   `do_*` step (including reconcile and chunk review/fix) as the next step's cap: Claude gets
   `--max-budget-usd` and Copilot `--max-ai-credits`. The remainder is only used in the budget's unit, so a

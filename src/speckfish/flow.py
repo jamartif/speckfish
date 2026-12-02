@@ -19,6 +19,7 @@ from . import risk as RK
 from . import steps as S
 from . import verify as V
 from .config import Config, find_report, norm, parse_consolidated
+from .harnesses import CopilotPolicyError, copilot_allowed
 from .runner import StepResult, run_step
 from .store import read_json_cached, write_json_atomic
 from .workspace import (
@@ -794,6 +795,8 @@ def run_with_fallback(cfg: Config, fallback: str | None, harness, call,
     res = call(harness)
     alt = S._fallback_for(cfg, fallback)
     if S._needs_fallback(res) and alt is not None:
+        if alt.name == "copilot" and getattr(res, "kind", "") and not copilot_allowed(res.kind):
+            raise CopilotPolicyError(res.kind)
         if sticky is not None:
             sticky["alt"] = alt
         return call(alt), f"{harness.name} -> {alt.name}"

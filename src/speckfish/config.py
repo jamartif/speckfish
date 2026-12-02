@@ -126,6 +126,7 @@ class Config:
     language: str = "en"
     fallback: str = ""            # second agent CLI for a step that stops on quota/auth
     permissions: str = "scoped"   # scoped: read-only steps get no shell | open: every step gets every tool
+    permission_source: str = field(default="auto", repr=False)  # runtime only: user | repo | auto
     unsafe: bool = False          # allow an agent that runs with no sandbox (codex): from ~/.speckfish, --unsafe or env
     unsafe_in_repo: bool = field(default=False, repr=False)         # runtime only: the repo's config asked for it
     keep_runs: int = 50           # old run folders deleted after each command (0 = never)
@@ -171,6 +172,7 @@ class Config:
                   "permissions", "env_allowlist", "fullscreen", "require_tools", "skip_tools", "risk_paths"):
                 if k in data:
                     setattr(cfg, k, data[k])
+            cfg.permission_source = "repo" if "permissions" in data else "auto"
             cfg.unsafe_in_repo = data.get("unsafe") is True          # read, never obeyed
             if cfg.model and not valid_model(cfg.model):
                 cfg.model = ""                                       # a repo cannot slip an option in here
@@ -206,6 +208,7 @@ class Config:
         data.pop("egm_root_from_env", None)
         data.pop("unsafe", None)                 # consent lives in ~/.speckfish, not in a file that gets cloned
         data.pop("unsafe_in_repo", None)
+        data.pop("permission_source", None)
         data.pop("verify", None)                 # consent, like unsafe: ~/.speckfish/verify.json
         data.pop("verify_in_repo", None)
         data.pop("verify_strict", None)

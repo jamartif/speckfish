@@ -262,6 +262,8 @@ class CopilotHarness(Harness):
         return [(n, "listed by `copilot --help`") for n in names if n]
 
     def build(self, kind, prompt, cwd, artifact_dir, egm_root, budget, timeout, schema):
+        if not copilot_allowed(kind):
+            raise CopilotPolicyError(kind)
         # Copilot CLI 1.0.118 documents no stdin prompt mode. Keep the text out of argv by giving the
         # agent a short instruction to read a private file; --allow-all-paths already grants access.
         prompt_file = Path(artifact_dir) / "prompt.txt"
@@ -283,6 +285,8 @@ class CopilotHarness(Harness):
                               prompt_file_text=prompt, schema_supported=False)
 
     def build_interactive(self, kind, prompt, cwd, artifact_dir, egm_root):
+        if not copilot_allowed(kind):
+            raise CopilotPolicyError(kind)
         argv = (self.prefix() or ["copilot"]) + ["--allow-all-tools", "--allow-all-paths"]
         if egm_root:
             argv += ["--plugin-dir", norm(egm_root), "--add-dir", norm(egm_root),
@@ -490,6 +494,24 @@ def detect_order() -> list[str]:
 UNSAFE_HELP = ("`{name}` runs with its sandbox and approvals switched off, so it can read and write anything "
                "on this machine. Say you accept that: `speckfish config unsafe=true` (kept in your own ~/.speckfish, not in the repo), or `--unsafe` for one run "
                "(or SPECKFISH_UNSAFE=1 in CI, inside a disposable container).")
+
+
+def copilot_allowed(kind: str) -> bool:
+    """Copilot has no per-step tools profile: it is only allowed for the code-writing implement step."""
+    return kind == "implement"
+
+
+class CopilotPolicyError(SystemExit):
+    """Exit 3 with a readable message, not a silent fallback to all tools and paths."""
+
+    def __init__(self, kind: str):
+        super().__init__(3)
+        self.kind = kind
+        self.message = (f"Copilot can only run `implement`; it always uses --allow-all-tools "
+                        f"--allow-all-paths. Use Claude or Codex for `{kind}`.")
+
+    def __str__(self) -> str:
+        return self.message
 
 
 def _checked(cfg: Config, h: Harness) -> Harness:
