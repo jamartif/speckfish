@@ -383,9 +383,15 @@ def find_feature(cfg: Config, wanted: str) -> Path:
     raw = (wanted or "").strip().strip('"').strip("'")
     if not raw:
         raise SystemExit("empty --feature value")
+    root = cfg.root.resolve()
     for cand in (Path(raw), cfg.root / raw):
         if cand.is_dir():
-            return cand.resolve()
+            try:
+                target = cand.resolve()
+                target.relative_to(root)
+            except (OSError, ValueError) as exc:
+                raise SystemExit(f"feature path is outside the project: {raw}") from exc
+            return target
     specs_dir = cfg.root / "specs"
     if not specs_dir.is_dir():
         raise SystemExit("no specs/ directory here: run `speckfish specify` first")
@@ -398,7 +404,12 @@ def find_feature(cfg: Config, wanted: str) -> Path:
             raise SystemExit(f"--feature {raw!r} matches {len(hits)} features ({', '.join(hits)}): "
                              f"use the full name or the number")
         if hits:
-            return (specs_dir / hits[0]).resolve()
+            target = (specs_dir / hits[0]).resolve()
+            try:
+                target.relative_to(root)
+            except ValueError as exc:
+                raise SystemExit(f"feature path is outside the project: {raw}") from exc
+            return target
     raise SystemExit(f"feature not found: {raw}. Available: {', '.join(names) or 'none'}")
 
 
