@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import decisions, proctree
+from . import decisions, ledger, proctree
 from .config import Config, agent_env, env_number, is_windows, norm
 from .harnesses import CopilotPolicyError, Harness, StepInvocation, copilot_allowed
 from .registry import missing_output
@@ -711,6 +711,7 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
                           log=shown, artifact_dir=norm(artifact_dir), error="dry-run")
     started_at = datetime.now().isoformat(timespec="seconds")
     queues = decisions.snapshot(Path(cwd))         # only a person closes a decision: an agent must not touch them
+    ledger_before = ledger.snapshot(Path(cwd))     # the agent never owns the findings ledger either
     is_implement = kind == "implement"
     before_tasks = task_progress(Path(cwd)) if is_implement else None
     before_git = git_snapshot(Path(cwd)) if is_implement else None
@@ -721,6 +722,7 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
         code, out, err, duration, timed_out, idle_closed = execute(
             harness, inv, step, cwd, run_dir, timeout, stream, progress, label=label,
             env_allowlist=cfg.env_allowlist, stats=stats)
+    ledger_changed, ledger_restore_error = ledger.restore_if_changed(Path(cwd), ledger_before)
     activity = _progress.take_last()
     idle_limit = int(env_number("SPECKFISH_IDLE_SECONDS", 600))
     if idle_closed and not timed_out:
@@ -758,6 +760,10 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
     res.activity = activity
     res.suspended_s = round(stats.get("suspended_s", 0.0), 1)
     postprocess(res, step, artifact_dir, cwd, before=before_tasks, git_before=before_git, kind=kind)
+    if ledger_changed:
+        res.ok = False
+        res.error = (ledger_restore_error
+                     or "the agent edited the findings ledger; it was put back. Only the person can close findings")
     if idle_closed:
         # the work landed but the CLI never exited: keep it when the step's own output is there
         missing = missing_output(kind, Path(cwd), res, feature_dir(Path(cwd)))
@@ -811,6 +817,7 @@ def run_interactive(cfg: Config, harness: Harness, step: str, prompt: str, cwd: 
                           log=" ".join(inv.argv), artifact_dir=norm(artifact_dir),
                           error="dry-run")
     started_at = datetime.now().isoformat(timespec="seconds")
+    ledger_before = ledger.snapshot(Path(cwd))
     log_path = run_dir / "logs" / f"{step}.log"
     log_path.write_text("$ " + " ".join(inv.argv) + "\n\n"
                         "(interactive: the transcript lives in the operator terminal)\n",
@@ -830,6 +837,7 @@ def run_interactive(cfg: Config, harness: Harness, step: str, prompt: str, cwd: 
     except KeyboardInterrupt:
         _kill_tree(proc)
         code = 130
+    ledger_changed, ledger_restore_error = ledger.restore_if_changed(Path(cwd), ledger_before)
     res = StepResult(step=step, ok=(code == 0), exit_code=code,
                      duration_s=round(time.time() - started, 1), interactive=True,
                      artifact_dir=norm(artifact_dir), log=norm(log_path))
@@ -837,5 +845,9 @@ def run_interactive(cfg: Config, harness: Harness, step: str, prompt: str, cwd: 
         res.error = f"exit {code}"
     res.run_id = run_id
     postprocess(res, step, artifact_dir, cwd)
+    if ledger_changed:
+        res.ok = False
+        res.error = (ledger_restore_error
+                     or "the agent edited the findings ledger; it was put back. Only the person can close findings")
     record_state(cfg, run_dir, run_id, res, step, harness, started_at)
     return res
