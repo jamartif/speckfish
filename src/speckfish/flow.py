@@ -960,12 +960,12 @@ def advance(cfg: Config, feature: Path, rid: str, harness, *, implement: bool = 
             analyze: bool = True, drift: bool = True, stack: str = "", max_rounds: int = 2,
             majors: bool = False, fallback: str | None = None, budget: Budget | None = None,
             stream: bool = True, dry_run: bool = False, only_one: bool = False,
-            chunk: int = CHUNK_DEFAULT) -> dict:
+            chunk: int = CHUNK_DEFAULT, sticky: dict | None = None) -> dict:
     """Take a feature as far as the options allow, one step at a time, stopping at the first problem."""
     budget = budget or Budget(None)
     out: dict = {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
     revisions = converges = stalled = design_steps = 0
-    sticky: dict = {}
+    sticky = sticky if sticky is not None else {}
     while True:
         kind, why = next_step(cfg, feature, implement=implement, analyze=analyze, drift=drift,
                               majors=majors)
@@ -1064,6 +1064,25 @@ def _split_wanted(material: str, cfg: Config, force: bool) -> bool:
     return size > 6000
 
 
+def _split_with_fallback(cfg: Config, fallback: str | None, harness, call,
+                         sticky: dict) -> tuple[dict, str | None]:
+    """Like `run_with_fallback`, for the dict result of `specify --split`."""
+    if sticky.get("alt") is not None:
+        return call(sticky["alt"]), None
+    out = call(harness)
+    if out.get("error_kind") not in ("quota", "auth"):
+        return out, None
+    alt = S._fallback_for(cfg, fallback)
+    if alt is None:
+        return out, None
+    if alt.name == "copilot" and not copilot_allowed("split"):
+        raise CopilotPolicyError("split")
+    if alt.name == "codex" and not codex_allowed("split"):
+        raise CodexPolicyError("split")
+    sticky["alt"] = alt
+    return call(alt), f"{harness.name} -> {alt.name}"
+
+
 def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
           max_features: int = 6, implement: bool = False, analyze: bool = True,
           chunk: int = CHUNK_DEFAULT,
@@ -1074,6 +1093,7 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
     h = harness or S.get_harness(cfg)
     rid = S.ensure_run(cfg, None)
     meter = Budget(budget)
+    sticky: dict = {}
     out: dict = {"run_id": rid, "harness": h.name, "features": {}, "steps": {}, "ok": True,
                  "stopped_at": None, "blockers": 0}
     if init and not (cfg.root / ".specify").exists() and not dry_run:
@@ -1085,8 +1105,12 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
             return out
         if _split_wanted(idea, cfg, bool(split)) and split is not False:
             split_budget = meter.remaining_for(getattr(h, "budget_unit", None))
-            sp = S.do_specify_split(cfg, idea, rid, h, stream, dry_run, max_features,
-                                    **_budget_kwargs(split_budget))
+            sp, switched = _split_with_fallback(
+                cfg, fallback, h,
+                lambda hh: S.do_specify_split(cfg, idea, rid, hh, stream, dry_run, max_features,
+                                               **_budget_kwargs(split_budget)), sticky)
+            if switched:
+                out.setdefault("switched", []).append(f"specify --split: {switched}")
             out["steps"]["specify"] = {"ok": bool(sp.get("ok") or sp.get("dry_run")),
                                        "specs": [s["path"] for s in sp.get("specs", [])],
                                        "error": sp.get("error", ""),
@@ -1096,8 +1120,12 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
                 meter.add_cost(step.get("cost"), step.get("cost_unit"))
         else:
             specify_budget = meter.remaining_for(getattr(h, "budget_unit", None))
-            res = S.do_specify(cfg, idea, rid, h, stream, dry_run,
-                               **_budget_kwargs(specify_budget))
+            res, switched = run_with_fallback(
+                cfg, fallback, h,
+                lambda hh: S.do_specify(cfg, idea, rid, hh, stream, dry_run,
+                                        **_budget_kwargs(specify_budget)), sticky)
+            if switched:
+                out.setdefault("switched", []).append(f"specify: {switched}")
             meter.add(res)
             out["steps"]["specify"] = res.to_dict()
             ok = res.ok
@@ -1110,10 +1138,13 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
     elif idea.strip():
         out["note"] = "features already exist: resuming them (the idea was not specified again)"
 
+    if sticky.get("alt") is not None:
+        h = sticky["alt"]                    # keep using the fallback for every remaining feature
+
     for f in S.features_with_spec(cfg):
         result = advance(cfg, f, rid, h, implement=implement, analyze=analyze, drift=drift,
                          stack=stack, max_rounds=max_rounds, majors=majors, fallback=fallback,
-                         chunk=chunk, budget=meter, stream=stream, dry_run=dry_run)
+                         chunk=chunk, budget=meter, stream=stream, dry_run=dry_run, sticky=sticky)
         st = feature_state(cfg, f)
         result["state"] = {k: st[k] for k in ("spec", "plan", "tasks", "tasks_done", "tasks_total",
                                               "tasks_manual", "blockers", "review_current")}

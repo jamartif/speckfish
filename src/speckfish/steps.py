@@ -918,6 +918,7 @@ def _specify_each(cfg: Config, h: Harness, rid: str, pairs: list[tuple[int, dict
             out["specs"].append({"feature": feat.get("title", ""), "path": norm(written)})
         if not res.ok:
             out["stopped_at"] = f"specify-{i}"
+            out["error_kind"] = res.error_kind
             break
         if review:
             spec = spec_path_from(res) or (latest_feature(cfg.root) or Path()) / "spec.md"

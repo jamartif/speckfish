@@ -5,6 +5,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **`go --fallback` now covers the whole chain.** The choice applies to `specify` and the split inventory,
+  not only to batches and `advance`; once the primary harness runs out of quota or credentials, the chosen
+  fallback stays selected for the remaining steps and features of that `go`.
 - **Run files are private from the moment they are created.** On POSIX, `.speckfish`, runs, logs,
   artifacts and evidence folders are `0700`; logs, prompts, evidence, `state.json`, result and metadata
   files, and their atomic temporaries are opened `0600` before any content is written. Windows relies on
