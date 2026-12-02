@@ -325,6 +325,9 @@ implements in chunks of `--chunk` tasks (default 5, each ticked in `tasks.md`), 
 implements once more. `--budget` stops before the next step and passes the remainder to every agent call (for example `--max-budget-usd` to Claude). Exit codes:
 `0` clean · `1` blockers left after the rounds · `2` a step failed · `3` quota, credentials or budget.
 
+`--review-spec` (or `--stage feature_spec`) runs a light EGM review of each spec before its plan. It only
+applies to features without `plan.md`; blockers stop the chain so the spec can be fixed first.
+
 ### Tasks only a person can do, and tasks the agent cannot finish
 
 - Mark a task `[MANUAL]` in `tasks.md` (e.g. `- [ ] T002 [MANUAL] Measure on the phone`) and `implement` never hands it to the agent; when only those are left the loop ends and lists them as yours. `status` shows `(+N yours)`.

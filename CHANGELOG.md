@@ -5,6 +5,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **`go --review-spec` asks Goldfish to review the feature spec before planning.** It runs EGM with
+  `Step=feature_spec` only for features that do not have `plan.md` yet; blockers or a failed review stop
+  the chain before planning. `--stage feature_spec` is accepted as an alias.
 - **Run files are private from the moment they are created.** On POSIX, `.speckfish`, runs, logs,
   artifacts and evidence folders are `0700`; logs, prompts, evidence, `state.json`, result and metadata
   files, and their atomic temporaries are opened `0600` before any content is written. Windows relies on

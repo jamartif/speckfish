@@ -1069,7 +1069,8 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
           chunk: int = CHUNK_DEFAULT,
           drift: bool = True, max_rounds: int = 2, majors: bool = False,
           budget: float | None = None, fallback: str | None = None, harness=None,
-          stream: bool = True, dry_run: bool = False, init: bool = True) -> dict:
+          stream: bool = True, dry_run: bool = False, init: bool = True,
+          review_spec: bool = False) -> dict:
     """idea -> specs -> plans -> tasks -> reviewed design (-> code -> drift), resumable."""
     h = harness or S.get_harness(cfg)
     rid = S.ensure_run(cfg, None)
@@ -1109,6 +1110,34 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
             return out
     elif idea.strip():
         out["note"] = "features already exist: resuming them (the idea was not specified again)"
+
+    if review_spec and not dry_run:
+        for f in S.features_with_spec(cfg):
+            if (f / "plan.md").exists():
+                continue                         # the spec review is only for a feature about to be planned
+            spec = f / "spec.md"
+            if not spec.exists():
+                continue
+            review_budget = meter.remaining_for(getattr(h, "budget_unit", None))
+            rev, switched = run_with_fallback(
+                cfg, fallback, h,
+                lambda hh, feature=f, target=spec, review_budget=review_budget: S.do_review(
+                    cfg, str(target), rid, hh, stage="feature_spec", default_file="spec.md",
+                    step_name=f"review-spec-{feature.name}", stream=stream, dry_run=dry_run,
+                    **_budget_kwargs(review_budget)), None)
+            if switched:
+                out.setdefault("switched", []).append(f"review-spec: {switched}")
+            meter.add(rev)
+            out["steps"][f"review-spec-{f.name}"] = rev.to_dict()
+            if not rev.ok:
+                out.update(ok=False, stopped_at=f"{f.name}:review-spec",
+                           error=rev.error or "the spec review failed", error_kind=rev.error_kind)
+                return out
+            if rev.blockers:
+                out.update(ok=False, stopped_at=f"{f.name}:review-spec",
+                           error=(f"the feature_spec review left {len(rev.blockers)} blocker(s); "
+                                  "fix spec.md before planning it"))
+                return out
 
     for f in S.features_with_spec(cfg):
         result = advance(cfg, f, rid, h, implement=implement, analyze=analyze, drift=drift,
