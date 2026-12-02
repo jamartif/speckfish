@@ -5,6 +5,12 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **`verify` checks no longer inherit the whole environment.** Every `check:` gets only the system basics
+  (`PATH`, `HOME`, locale and Windows variables) plus explicit names from `verify_env_allowlist`; cloud/CI
+  credentials and `SSH_AUTH_SOCK` stay out by default. The allowlist is stored per project in
+  `~/.speckfish/verify-env.json`, never in the clone. Output is drained in a thread and capped at 200 KB,
+  the command shown is stripped of ANSI/OSC and control characters, and `--yes` is documented as a prompt
+  bypass, not a sandbox. The evidence log keeps the original command and text.
 - **A cloned repository cannot choose its agent, fallback or permissions.** `harness`, `fallback` and
   `permissions` in `.speckfish/config.json` are ignored with a visible note. Choose them with `--harness`,
   `--fallback`, `--permissions`, or `speckfish config`, which stores them per project in
