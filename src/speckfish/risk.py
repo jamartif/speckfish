@@ -268,6 +268,7 @@ class Baseline:
     root: Path
     head: str | None
     dirty: dict[str, FileContent]
+    ignored_hashes: dict[str, str]
     snapshot: dict | None
 
 
@@ -276,7 +277,9 @@ def capture(root: Path) -> Baseline | None:
     paths = _dirty_paths(root)
     if paths is None:
         return None
-    return Baseline(Path(root), _head(root), {p: _read(root, p) for p in paths}, git_snapshot(root))
+    ignored = {p: _read(root, p).sha256 for p in _ignored_sensitive(root)}
+    return Baseline(Path(root), _head(root), {p: _read(root, p) for p in paths}, ignored,
+                    git_snapshot(root))
 
 
 def _unified(path: str, old: str, new: str) -> tuple[str, list[str]]:
@@ -311,7 +314,9 @@ def diff_since(base: Baseline) -> dict[str, dict] | None:
     before = base.snapshot or {}
     paths = {_porcelain_path(k) for k, v in now.items() if before.get(k, "~") != v}
     paths |= {_porcelain_path(k) for k in before if k not in now}         # reverted or committed since
-    paths |= set(_ignored_sensitive(root))
+    ignored_now = {p: _read(root, p).sha256 for p in _ignored_sensitive(root)}
+    paths |= {p for p, digest in ignored_now.items() if base.ignored_hashes.get(p) != digest}
+    paths |= set(base.ignored_hashes) - set(ignored_now)
     head = _head(root)
     if head and head != base.head:
         out = _git(root, "diff", "--name-only", base.head, head) if base.head else ""

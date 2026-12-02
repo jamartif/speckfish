@@ -21,6 +21,19 @@ def _repo(root: Path) -> Path:
     return root
 
 
+def _git(root: Path, *args: str) -> None:
+    subprocess.run(["git", *args], cwd=root, check=True)
+
+
+def _ignored_env_repo(root: Path) -> Path:
+    _repo(root)
+    (root / ".gitignore").write_text(".env\n", encoding="utf-8")
+    (root / ".env").write_text("AWS_SECRET_ACCESS_KEY=ENV-CANARY\n", encoding="utf-8")
+    _git(root, "add", ".gitignore")
+    _git(root, "commit", "-q", "-m", "ignore env")
+    return root
+
+
 def _symlink(target: Path, link: Path) -> None:
     try:
         link.symlink_to(target)
@@ -73,6 +86,48 @@ def test_non_sensitive_ignored_files_do_not_enter_the_diff(tmp_path):
     (repo / "build" / "out.bin").write_bytes(b"noise")
     changes = R.diff_against(repo, None)
     assert changes is not None and "build/out.bin" not in changes
+
+
+def test_stable_ignored_env_does_not_make_every_chunk_sensitive(tmp_path):
+    repo = _ignored_env_repo(tmp_path / "repo")
+    base = R.capture(repo)
+    assert base is not None
+    (repo / "src" / "app.py").write_text("x = 2\n", encoding="utf-8")
+    changes = R.diff_since(base)
+    assert changes is not None and ".env" not in changes
+    assert R.classify_diff(changes).tier == R.CODE
+
+
+def test_modified_ignored_env_is_reported_and_redacted(tmp_path):
+    repo = _ignored_env_repo(tmp_path / "repo")
+    base = R.capture(repo)
+    assert base is not None
+    (repo / ".env").write_text("AWS_SECRET_ACCESS_KEY=NEW-CANARY\n", encoding="utf-8")
+    changes = R.diff_since(base)
+    assert changes is not None and ".env" in changes
+    assert "NEW-CANARY" not in changes[".env"]["diff"]
+    assert "<contenido redactado>" in changes[".env"]["diff"]
+    assert R.classify_diff(changes).tier == R.SENSITIVE
+
+
+def test_new_or_deleted_ignored_env_is_reported(tmp_path):
+    repo = _repo(tmp_path / "repo")
+    (repo / ".gitignore").write_text(".env\n", encoding="utf-8")
+    _git(repo, "add", ".gitignore")
+    _git(repo, "commit", "-q", "-m", "ignore env")
+    base = R.capture(repo)
+    assert base is not None
+    (repo / ".env").write_text("AWS_SECRET_ACCESS_KEY=NEW-CANARY\n", encoding="utf-8")
+    added = R.diff_since(base)
+    assert added is not None and ".env" in added
+    assert "NEW-CANARY" not in added[".env"]["diff"]
+
+    base2 = R.capture(repo)
+    assert base2 is not None
+    (repo / ".env").unlink()
+    deleted = R.diff_since(base2)
+    assert deleted is not None and ".env" in deleted
+    assert "ENV-CANARY" not in deleted[".env"]["diff"]
 
 
 def test_paths_that_escape_the_root_are_invalid(tmp_path):
