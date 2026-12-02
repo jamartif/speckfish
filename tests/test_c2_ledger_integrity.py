@@ -98,7 +98,9 @@ def test_a_human_outcome_lives_in_the_private_diary_not_the_ledger(tmp_path, mon
     assert L.set_outcome(root, "F1", "false") is None
     assert L.ledger_path(root).read_text(encoding="utf-8") == ledger_before
     diary = _diary(root)
-    assert diary.exists() and stat.S_IMODE(diary.stat().st_mode) & 0o777 == 0o600
+    assert diary.exists()
+    if os.name != "nt":
+        assert stat.S_IMODE(diary.stat().st_mode) & 0o777 == 0o600
     data = json.loads(diary.read_text(encoding="utf-8"))
     entry = data["projects"][str(root)]["findings"]["F1"]
     assert entry["scope"] == "001/doc" and entry["entry_sha256"]
@@ -139,6 +141,6 @@ def test_a_failed_restore_is_reported_as_not_restored(tmp_path, monkeypatch):
     def fail(*args, **kwargs):
         raise OSError("replace failed")
 
-    monkeypatch.setattr("speckfish.ledger.write_text_atomic", fail)
+    monkeypatch.setattr("speckfish.ledger.write_bytes_atomic", fail)
     res = _run(root, f"open(r'{path}', 'a').write({line!r} + '\\n')")
     assert not res.ok and "could not restore" in res.error

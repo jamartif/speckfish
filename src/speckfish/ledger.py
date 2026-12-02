@@ -21,7 +21,7 @@ import re
 from datetime import datetime
 from pathlib import Path
 
-from .store import file_lock, read_json_cached, write_json_atomic, write_text_atomic
+from .store import file_lock, read_json_cached, write_bytes_atomic, write_json_atomic, write_text_atomic
 
 MAX_ROUNDS = 3
 SAME_FILE = 0.5          # Jaccard overlap of the words that makes two findings of one file the same finding
@@ -185,7 +185,7 @@ def restore_if_changed(root: Path, before: bytes | None) -> tuple[bool, str]:
         if before is None:
             path.unlink()
         else:
-            write_text_atomic(path, before.decode("utf-8"))
+            write_bytes_atomic(path, before)
         after = path.read_bytes() if path.exists() else None
         if after != before:
             return True, "the findings ledger changed and could not restore it exactly"
