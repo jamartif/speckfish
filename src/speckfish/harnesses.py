@@ -17,6 +17,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import ClassVar
 
+from . import execution_policy
 from .config import Config, agent_prefix, norm, run_cmd
 from .registry import tools_profile
 
@@ -154,8 +155,11 @@ class ClaudeHarness(Harness):
 
     def tool_rules(self, kind: str) -> tuple[list[str], list[str]]:
         """(allowed, denied) tool names for a kind of step, per the `permissions` setting."""
-        profile = "project" if self.cfg.permissions == "open" else tools_profile(kind)
+        profile = ("project" if self.cfg.permissions == "open"
+                   and execution_policy.permission_source(self.cfg) == "user" else tools_profile(kind))
         denied = list(self.DENIED.get(profile, []))
+        if not execution_policy.shell_allowed(self.cfg, kind):
+            denied = list(dict.fromkeys([*denied, "Bash", "PowerShell"]))
         return [t for t in self.ALL_TOOLS if t not in denied], denied
 
     def permissions(self, kind: str) -> str:
@@ -184,12 +188,14 @@ class ClaudeHarness(Harness):
         return StepInvocation(argv=argv, stdin=prompt, schema_supported=bool(schema))
 
     def build_interactive(self, kind, prompt, cwd, artifact_dir, egm_root):
+        allowed, denied = self.tool_rules(kind)
         argv = (self.prefix() or ["claude"]) + [
             prompt,
             "--permission-mode", "acceptEdits",
-            "--allowedTools", "Bash", "PowerShell", "Write", "Edit", "Read", "Glob", "Grep",
-            "Agent",
+            "--allowedTools", *allowed,
         ]
+        if denied:
+            argv += ["--disallowedTools", *denied]
         if egm_root:
             argv += ["--plugin-dir", norm(egm_root)]
         if self.cfg.model:
@@ -403,7 +409,7 @@ class CodexHarness(Harness):
         return "codex", ["--integration-options=--skills"]
 
     def permissions(self, kind: str) -> str:
-        return "NO sandbox and NO approvals: it can read and write the whole filesystem and run anything"
+        return "Codex is limited to `implement`; it runs there with NO sandbox or approvals"
 
     def known_models(self) -> list[tuple[str, str]]:
         """The model set in `~/.codex/config.toml` (codex has no command that lists them)."""
@@ -416,6 +422,8 @@ class CodexHarness(Harness):
         return [(n, "set in your Codex config") for n in dict.fromkeys(found)]
 
     def build(self, kind, prompt, cwd, artifact_dir, egm_root, budget, timeout, schema):
+        if not codex_allowed(kind):
+            raise CodexPolicyError(kind)
         # Measured on codex-cli 0.169: `--sandbox workspace-write` and
         # `-c sandbox_mode=workspace-write` are both ignored (`sandbox: read-only` in the banner) so
         # the agent answers in prose and never writes spec.md. With approvals + sandbox bypassed it
@@ -434,6 +442,8 @@ class CodexHarness(Harness):
         return StepInvocation(argv=argv, stdin=prompt, schema_supported=False)
 
     def build_interactive(self, kind, prompt, cwd, artifact_dir, egm_root):
+        if not codex_allowed(kind):
+            raise CodexPolicyError(kind)
         argv = (self.prefix() or ["codex"]) + ["--dangerously-bypass-approvals-and-sandbox"]
         if egm_root:
             argv += ["--add-dir", norm(egm_root)]
@@ -504,6 +514,24 @@ UNSAFE_HELP = ("`{name}` runs with its sandbox and approvals switched off, so it
 def copilot_allowed(kind: str) -> bool:
     """Copilot has no per-step tools profile: it is only allowed for the code-writing implement step."""
     return kind == "implement"
+
+
+def codex_allowed(kind: str) -> bool:
+    """Codex has no safe per-step profile in this adapter, so it is limited to implement too."""
+    return kind == "implement"
+
+
+class CodexPolicyError(SystemExit):
+    """Exit 3 with an actionable reason instead of launching an unrestricted read step."""
+
+    def __init__(self, kind: str):
+        super().__init__(3)
+        self.kind = kind
+        self.message = (f"Codex can only run `implement`; this adapter has no safe per-step profile. "
+                        f"Use Claude for `{kind}`.")
+
+    def __str__(self) -> str:
+        return self.message
 
 
 class CopilotPolicyError(SystemExit):

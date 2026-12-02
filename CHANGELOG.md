@@ -8,6 +8,23 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 - **EGM trust is rechecked at every boundary.** Trusted tree hashes are no longer cached across status,
   require or record calls, so editing, adding or removing a plugin file in the same process revokes the
   trust immediately; restoring the content restores it.
+- **Binary and large changes are opaque tier 2 evidence.** Files over 400 KB and binaries are hashed without
+  loading their content into the diff; a changed hash produces a review and blocking decision. Metadata-only
+  comparisons use the stored kind, size and SHA-256, so an unchanged binary in an earlier baseline is not
+  blamed on the next chunk.
+- **Risk treats symlinks and ignored secrets safely.** Paths are normalized and confined to the project;
+  symlink targets are recorded as `symlink -> …` without following them, and sensitive ignored paths such as
+  `.env` are included as tier 2. Their diff is replaced by `<contenido redactado>` plus a SHA-256; ordinary
+  ignored artifacts stay out. A hardlink to an external file remains outside this check.
+- **Shell access is opt-in per step.** No step other than `implement` gets a shell by default. Spec Kit steps
+  need an explicit `--allow-shell kind[,kind]` for one run or `speckfish config allow_shell=...` saved in
+  `~/.speckfish/shell.json`; without it they fail with exit 3 before launching the agent. Claude profiles
+  deny `Bash`/`PowerShell` outside the grant, and Codex is rejected outside `implement` (including fallback).
+  `--allow-shell` is deliberately not a sandbox.
+- **The findings ledger is now control state.** An agent step that changes, creates, truncates or deletes
+  `.speckfish/ledger.jsonl` fails and the exact previous content is restored. Human outcomes live in
+  `~/.speckfish/ledger-decisions.json` (mode `0600`) and are only written from a confirmed terminal session;
+  `by: human` injected into the repository ledger is ignored.
 - **Copilot is limited to `implement`.** Its CLI always runs with `--allow-all-tools --allow-all-paths`
   and has no per-step profile. `review`, `drift`, `split` and any other non-implement step now reject it
   with exit 3 and suggest Claude or Codex; a fallback to Copilot on a read-only step fails the same way

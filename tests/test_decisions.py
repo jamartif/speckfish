@@ -1,6 +1,7 @@
 """The decision queue: park what needs a person, keep going with the rest (PLAN.md, phase 5.3)."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
@@ -20,6 +21,17 @@ from speckfish.config import Config
 from speckfish.runner import StepResult
 
 TASKS = "# Tasks\n- [ ] T001 Bootstrap\n- [ ] T002 Probe on the phone\n- [ ] T003 Identity model\n"
+
+
+class _TTYErr(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def _confirm(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "stdin", NS(isatty=lambda: True))
+    monkeypatch.setattr(sys, "stderr", _TTYErr())
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
 
 
 def _feature(root: Path, tasks: str = TASKS, name: str = "001-a") -> Path:
@@ -194,6 +206,7 @@ def test_a_design_that_does_not_settle_is_parked_and_a_person_closes_it(tmp_path
     (q,) = D.open_entries(feat, D.BLOCKING)
     assert q.scope == "[001-a/doc]"
     # approving accepts what is left: the findings stop blocking and the loop moves on
+    _confirm(monkeypatch)
     assert C.main(["--root", str(tmp_path), "decide", "Q1", "accept the rest", "--approve"]) == C.EXIT_OK
     assert D.open_entries(feat) == []
     assert flow.feature_state(cfg, feat)["blockers"] == 0
@@ -206,8 +219,9 @@ def test_rejecting_a_parked_design_gives_it_fresh_rounds(tmp_path, monkeypatch):
     fake = Rounds(cfg, monkeypatch, [[A], [A_AGAIN, B], [B], [B]])
     flow.advance(cfg, feat, "20260101-000000", NS(name="fake"), analyze=False, drift=False, max_rounds=10)
     assert len(fake.revise_got) == 2
+    _confirm(monkeypatch)
     assert C.main(["--root", str(tmp_path), "decide", "Q1", "--reject"]) == C.EXIT_OK
-    assert L.rounds_used(L.read(cfg.root), "001-a/doc") == 0
+    assert L.rounds_used(L.read(cfg.root), "001-a/doc", cfg.root) == 0
     flow.advance(cfg, feat, "20260101-000000", NS(name="fake"), analyze=False, drift=False, max_rounds=10)
     assert len(fake.revise_got) == 3, "the same blocker is sent again after a rejection"
 
@@ -320,6 +334,8 @@ def test_go_exits_1_while_a_blocking_entry_is_open(tmp_path, monkeypatch):
     monkeypatch.setattr(flow, "advance", lambda *a, **k: {"name": feat.name, "steps": [], "stopped": None,
                                                            "reason": "done", "switched": []})
     monkeypatch.setattr(C, "get_harness", lambda *a, **k: NS(name="fake"))
+    assert C.main(["--root", str(tmp_path), "config",
+                   "allow_shell=specify,plan,tasks,analyze,revise"]) == C.EXIT_OK
     assert C.main(["--root", str(tmp_path), "go", "--no-init"]) == C.EXIT_OK
     D.add(feat, D.REVIEW_AFTER, "assumed UTC", "q.md", "clarify")
     assert C.main(["--root", str(tmp_path), "go", "--no-init"]) == C.EXIT_OK

@@ -13,7 +13,10 @@ from __future__ import annotations
 
 import difflib
 import fnmatch
+import hashlib
+import os
 import re
+import stat
 import subprocess as sp
 from dataclasses import dataclass, field
 from pathlib import Path, PurePosixPath
@@ -61,6 +64,16 @@ _CONTENT = [
 ]
 _WORD = re.compile(r"[A-Z]+(?![a-z])|[A-Z]?[a-z]+|\d+")
 _MAX_FILE = 400_000
+
+
+@dataclass(frozen=True)
+class FileContent:
+    """What risk may know about one working-tree file without following a symlink."""
+    text: str
+    kind: str = "regular"                 # regular | symlink | binary | large | invalid
+    sha256: str = ""
+    size: int = 0
+    link_target: str = ""
 
 
 @dataclass
@@ -175,20 +188,112 @@ def _head(root: Path) -> str | None:
     return out.strip() if out else None
 
 
-def _show(root: Path, ref: str | None, path: str) -> str:
-    if not ref:
-        return ""
-    return _git(root, "show", f"{ref}:{path}") or ""
-
-
-def _read(root: Path, path: str) -> str:
+def _git_bytes(root: Path, *args: str) -> bytes | None:
+    from .config import find_git
     try:
-        data = (Path(root) / path).read_bytes()
+        p = sp.run([find_git(), *args], cwd=str(root), capture_output=True, timeout=60)
+    except (OSError, sp.SubprocessError, SystemExit):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def _git_blob_hash(root: Path, ref: str, path: str) -> tuple[str, int]:
+    """Stream a historical blob to a hash; never materialize a large blob in memory."""
+    from .config import find_git
+    spec = f"{ref}:{path}"
+    size_text = _git(root, "cat-file", "-s", spec)
+    try:
+        size = int((size_text or "").strip())
+    except ValueError:
+        return "", 0
+    digest = hashlib.sha256()
+    try:
+        proc = sp.Popen([find_git(), "cat-file", "blob", spec], cwd=str(root), stdout=sp.PIPE,
+                        stderr=sp.DEVNULL)
+        stdout = proc.stdout
+        if stdout is None:
+            return "", size
+        while chunk := stdout.read(65536):
+            digest.update(chunk)
+        proc.wait(timeout=60)
+        if proc.returncode != 0:
+            return "", size
+    except (OSError, sp.SubprocessError, SystemExit):
+        return "", size
+    return digest.hexdigest(), size
+
+
+def _show_file(root: Path, ref: str | None, path: str) -> FileContent:
+    if not ref:
+        return FileContent("", "absent")
+    size_text = _git(root, "cat-file", "-s", f"{ref}:{path}")
+    try:
+        size = int((size_text or "").strip())
+    except ValueError:
+        return FileContent("", "absent")
+    if size > _MAX_FILE:
+        digest, _ = _git_blob_hash(root, ref, path)
+        return FileContent("<large file>", "large", digest, size)
+    data = _git_bytes(root, "show", f"{ref}:{path}")
+    if data is None:
+        return FileContent("", "absent")
+    digest = hashlib.sha256(data).hexdigest()
+    if b"\0" in data[:8000]:
+        return FileContent("<binary file>", "binary", digest, len(data))
+    return FileContent(data.decode("utf-8", errors="replace"), "regular", digest, len(data))
+
+
+def _safe_path(root: Path, path: str) -> Path | None:
+    """A relative path whose parent cannot leave the project; the final component may be a symlink."""
+    p = PurePosixPath(_posix(path))
+    if p.is_absolute() or not p.parts or any(part in ("", ".", "..") for part in p.parts):
+        return None
+    candidate = Path(root).joinpath(*p.parts)
+    try:
+        parent = candidate.parent.resolve()
+        root_abs = Path(root).resolve()
+        if not parent.is_relative_to(root_abs):
+            return None
+    except (OSError, ValueError):
+        return None
+    return candidate
+
+
+def _read(root: Path, path: str) -> FileContent:
+    """Read a file without following a final symlink; reject parent symlinks that escape root."""
+    candidate = _safe_path(root, path)
+    if candidate is None:
+        return FileContent("", "invalid")
+    try:
+        st = candidate.lstat()
     except OSError:
-        return ""
-    if b"\0" in data[:8000] or len(data) > _MAX_FILE:
-        return ""                                        # binary or huge: not reviewable as text
-    return data.decode("utf-8", errors="replace")
+        return FileContent("", "invalid")
+    if stat.S_ISLNK(st.st_mode):
+        try:
+            target = os.readlink(candidate)
+        except OSError:
+            target = ""
+        digest = hashlib.sha256(target.encode("utf-8", errors="replace")).hexdigest()
+        return FileContent(f"symlink -> {target}", "symlink", digest, st.st_size, target)
+    if not stat.S_ISREG(st.st_mode):
+        return FileContent("<not a regular file>", "invalid", "", st.st_size)
+    if st.st_size > _MAX_FILE:
+        try:
+            hasher = hashlib.sha256()
+            with candidate.open("rb") as fh:
+                while chunk := fh.read(65536):
+                    hasher.update(chunk)
+            return FileContent("<large file>", "large", hasher.hexdigest(), st.st_size)
+        except OSError:
+            return FileContent("", "invalid", "", st.st_size)
+    try:
+        data = candidate.read_bytes()
+    except OSError:
+        return FileContent("", "invalid")
+    digest = hashlib.sha256(data).hexdigest()
+    if b"\0" in data[:8000]:
+        return FileContent("<binary file>", "binary", digest, len(data))
+    return FileContent(data.decode("utf-8", errors="replace"), "regular", digest, len(data))
 
 
 def _dirty_paths(root: Path) -> list[str] | None:
@@ -197,6 +302,16 @@ def _dirty_paths(root: Path) -> list[str] | None:
         return None                                      # not a repository: "nothing changed" would be a guess
     lines = _git_porcelain(root)
     return None if lines is None else sorted({_porcelain_path(ln) for ln in lines})
+
+
+def _ignored_sensitive(root: Path) -> list[str]:
+    """Ignored paths that are sensitive by name; never include node_modules or generic build output."""
+    from .workspace import _porcelain_path
+    lines = _git(root, "status", "--porcelain", "--ignored=matching", "-uall")
+    if lines is None:
+        return []
+    return sorted({p for ln in lines.splitlines()
+                   if (p := _porcelain_path(ln)) and path_reason(p)})
 
 
 @dataclass
@@ -208,7 +323,8 @@ class Baseline:
     """
     root: Path
     head: str | None
-    dirty: dict[str, str]
+    dirty: dict[str, FileContent]
+    ignored_hashes: dict[str, str]
     snapshot: dict | None
 
 
@@ -217,7 +333,9 @@ def capture(root: Path) -> Baseline | None:
     paths = _dirty_paths(root)
     if paths is None:
         return None
-    return Baseline(Path(root), _head(root), {p: _read(root, p) for p in paths}, git_snapshot(root))
+    ignored = {p: _read(root, p).sha256 for p in _ignored_sensitive(root)}
+    return Baseline(Path(root), _head(root), {p: _read(root, p) for p in paths}, ignored,
+                    git_snapshot(root))
 
 
 def _unified(path: str, old: str, new: str) -> tuple[str, list[str]]:
@@ -226,6 +344,28 @@ def _unified(path: str, old: str, new: str) -> tuple[str, list[str]]:
     added = [ln[1:].rstrip("\r\n") for ln in lines if ln.startswith("+") and not ln.startswith("+++")]
     text = "".join(ln if ln.endswith("\n") else ln + "\n" for ln in lines)
     return text, added
+
+
+def _change(path: str, old: FileContent, new: FileContent) -> dict:
+    """Build a safe diff: symlink targets as text and sensitive content only as a hash marker."""
+    why = path_reason(path)
+    if new.kind == "symlink":
+        return {"diff": new.text + "\n", "added": [], "kind": "symlink", "sha256": new.sha256,
+                "size": new.size, "link_target": new.link_target, "redacted": True}
+    if why or new.kind in ("binary", "large", "invalid"):
+        return {"diff": f"<contenido redactado> kind={new.kind} size={new.size} sha256:{new.sha256}\n", "added": [],
+                "kind": new.kind, "sha256": new.sha256, "size": new.size, "redacted": True}
+    text, added = _unified(path, old.text if old.kind == "regular" else "", new.text)
+    return {"diff": text, "added": added, "kind": new.kind, "sha256": new.sha256, "size": new.size,
+            "redacted": False}
+
+
+def _same_content(old: FileContent, new: FileContent) -> bool:
+    if old.kind == new.kind == "regular":
+        return old.text == new.text
+    if old.kind == new.kind and old.kind in ("binary", "large", "symlink"):
+        return old.sha256 == new.sha256 and old.size == new.size
+    return False
 
 
 def diff_since(base: Baseline) -> dict[str, dict] | None:
@@ -238,18 +378,20 @@ def diff_since(base: Baseline) -> dict[str, dict] | None:
     before = base.snapshot or {}
     paths = {_porcelain_path(k) for k, v in now.items() if before.get(k, "~") != v}
     paths |= {_porcelain_path(k) for k in before if k not in now}         # reverted or committed since
+    ignored_now = {p: _read(root, p).sha256 for p in _ignored_sensitive(root)}
+    paths |= {p for p, digest in ignored_now.items() if base.ignored_hashes.get(p) != digest}
+    paths |= set(base.ignored_hashes) - set(ignored_now)
     head = _head(root)
     if head and head != base.head:
         out = _git(root, "diff", "--name-only", base.head, head) if base.head else ""
         paths |= {p.strip() for p in (out or "").splitlines() if p.strip()}
     result: dict[str, dict] = {}
     for p in sorted(paths):
-        old = base.dirty[p] if p in base.dirty else _show(root, base.head, p)
+        old = base.dirty[p] if p in base.dirty else _show_file(root, base.head, p)
         new = _read(root, p)
-        if old == new:
+        if _same_content(old, new):
             continue
-        text, added = _unified(p, old, new)
-        result[p] = {"diff": text, "added": added}
+        result[p] = _change(p, old, new)
     return result
 
 
@@ -260,6 +402,7 @@ def diff_against(root: Path, ref: str | None) -> dict[str, dict] | None:
     paths = _dirty_paths(root)
     if paths is None:
         return None
+    paths = sorted(set(paths) | set(_ignored_sensitive(root)))
     if ref:
         if _git(root, "rev-parse", "--verify", "-q", f"{ref}^{{commit}}") is None:
             raise SystemExit(f"unknown git ref: {ref}")
@@ -267,16 +410,24 @@ def diff_against(root: Path, ref: str | None) -> dict[str, dict] | None:
         paths = sorted(set(paths) | {p.strip() for p in out.splitlines() if p.strip()})
     result: dict[str, dict] = {}
     for p in paths:
-        old, new = _show(root, ref, p), _read(root, p)
-        if old == new:
+        old, new = _show_file(root, ref, p), _read(root, p)
+        if _same_content(old, new):
             continue
-        text, added = _unified(p, old, new)
-        result[p] = {"diff": text, "added": added}
+        result[p] = _change(p, old, new)
     return result
 
 
 def classify_diff(changes: dict[str, dict], extra: tuple[str, ...] = ()) -> Risk:
-    return classify({p: c["added"] for p, c in changes.items()}, extra)
+    risk = classify({p: c.get("added", []) for p, c in changes.items()}, extra)
+    for path, change in changes.items():
+        if change.get("kind") == "symlink":
+            risk.reasons.append({"path": path, "why": "symlink target (not followed)", "tier": SENSITIVE})
+            risk.tier = SENSITIVE
+        elif change.get("redacted") and not any(r["path"] == path for r in risk.reasons):
+            risk.reasons.append({"path": path, "why": f"opaque {change.get('kind', 'file')} content",
+                                 "tier": SENSITIVE})
+            risk.tier = SENSITIVE
+    return risk
 
 
 def render(risk: Risk) -> str:
@@ -285,6 +436,6 @@ def render(risk: Risk) -> str:
     return "\n".join(lines)
 
 
-__all__ = ["CODE", "DOC", "SENSITIVE", "Baseline", "Risk", "capture", "classify", "classify_diff",
+__all__ = ["CODE", "DOC", "SENSITIVE", "Baseline", "FileContent", "Risk", "capture", "classify", "classify_diff",
            "content_reason", "diff_against", "diff_since", "extra_patterns", "is_doc", "is_test",
            "path_reason", "render"]

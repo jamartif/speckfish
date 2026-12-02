@@ -1,8 +1,10 @@
 """The findings ledger: repeats are not sent twice, rounds are capped, outcomes are inferred (PLAN.md, 5.2)."""
 from __future__ import annotations
 
+import io
 import json
 import os
+import sys
 import time
 from datetime import datetime
 from pathlib import Path
@@ -21,6 +23,17 @@ A = "src/auth.py:12 login accepts an empty password, so anyone can sign in when 
 A_AGAIN = "src/auth.py login still accepts an empty password so anyone can sign in when blank"
 B = "src/db.py:40 the query is built by string concatenation, which allows SQL injection"
 C_ = "plan.md has no rollback step, so a failed deploy leaves the database half migrated"
+
+
+class _TTYErr(io.StringIO):
+    def isatty(self):
+        return True
+
+
+def _confirm(monkeypatch) -> None:
+    monkeypatch.setattr(sys, "stdin", NS(isatty=lambda: True))
+    monkeypatch.setattr(sys, "stderr", _TTYErr())
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
 
 
 def _root(tmp_path) -> Path:
@@ -147,7 +160,7 @@ def test_stats_measure_the_noise(tmp_path):
 
 # ---------------- the CLI ----------------
 
-def test_findings_command_lists_stats_and_closes(tmp_path, capsys):
+def test_findings_command_lists_stats_and_closes(tmp_path, monkeypatch, capsys):
     root = _root(tmp_path)
     (root / "specs" / "001-a").mkdir(parents=True)
     L.record_round(root, "001-a/doc", [A, "no anchor here"], "1")
@@ -158,11 +171,12 @@ def test_findings_command_lists_stats_and_closes(tmp_path, capsys):
     assert "[unanchored]" in capsys.readouterr().out
     assert C.main(["--root", str(root), "findings", "--stats"]) == C.EXIT_OK
     assert "findings: 2" in capsys.readouterr().out
+    _confirm(monkeypatch)
     assert C.main(["--root", str(root), "findings", "outcome", "F1", "intentional"]) == C.EXIT_OK
     assert C.main(["--root", str(root), "findings", "outcome", "F9", "false"]) == C.EXIT_ENV
     assert C.main(["--root", str(root), "findings", "outcome", "F1", "bogus"]) == C.EXIT_ENV
     assert C.main(["--root", str(root), "findings", "nonsense"]) == C.EXIT_ENV
-    assert L.outcomes(L.read(root))["F1"]["outcome"] == "intentional"
+    assert L.outcomes(L.read(root), root)["F1"]["outcome"] == "intentional"
 
 
 def test_unanchored_blockers_are_reported_but_the_exit_code_does_not_change(tmp_path, monkeypatch, capsys):
