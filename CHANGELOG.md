@@ -6,8 +6,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 ## Unreleased
 
 - **Codex receives the prompt on stdin instead of argv.** Like Claude, `codex exec -` keeps the prompt out of
-  `ps` and away from Windows' 32 K command-line limit. Copilot still receives it as `-p <prompt>`: Copilot CLI
-  1.0.118 does not document a stdin mode, so that path remains to be verified.
+  `ps` and away from Windows' 32 K command-line limit. Copilot CLI 1.0.118 has no documented stdin mode, so its
+  prompt is written to a `0600` file in the step's artifact directory and `-p` carries only the path-reading
+  instruction. `--dry-run` shows the actual stdin/file prompt below the argv.
 
 Done means evidence (PLAN.md, phase 4): speckfish runs the checks itself instead of trusting a ticked box.
 

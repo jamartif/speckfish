@@ -2,7 +2,9 @@
 from __future__ import annotations
 
 import json
+import os
 import re
+import stat
 import subprocess
 import sys
 import time
@@ -165,7 +167,7 @@ def test_the_allowlist_reaches_the_process(tmp_path, monkeypatch):
     assert out.strip() == "s3cr3t"
 
 
-# ---------------- S8: the prompt travels on stdin ----------------
+# ---------------- S8: the prompt stays out of argv ----------------
 
 def test_claude_takes_the_prompt_on_stdin_not_in_argv(tmp_path):
     secret = "UNIQUE-PROMPT-" + "x" * 500
@@ -183,9 +185,16 @@ def test_codex_takes_the_prompt_on_stdin_not_in_argv(tmp_path):
     assert not any("UNIQUE-CODEX-PROMPT" in a for a in inv.argv)
 
 
-def test_copilot_keeps_the_prompt_on_argv_until_stdin_is_verified(tmp_path):
-    inv = CopilotHarness(_cfg(tmp_path)).build("plan", "prompt", tmp_path, tmp_path, None, None, 60, None)
-    assert inv.stdin is None and "prompt" in inv.argv
+def test_copilot_takes_a_long_prompt_from_a_private_file(tmp_path):
+    secret = "COPILOT-FILE-PROMPT-" + "x" * 40_000
+    inv = CopilotHarness(_cfg(tmp_path)).build("plan", secret, tmp_path, tmp_path / "art", None, None, 60, None)
+    assert inv.stdin is None and inv.prompt_file
+    assert not any("COPILOT-FILE-PROMPT" in arg for arg in inv.argv)
+    assert inv.prompt_file in inv.argv[inv.argv.index("-p") + 1]
+    prompt_file = Path(inv.prompt_file)
+    assert prompt_file.read_text(encoding="utf-8") == secret
+    if os.name != "nt":
+        assert stat.S_IMODE(prompt_file.stat().st_mode) == 0o600
 
 
 def test_the_interactive_form_still_passes_the_prompt_as_an_argument(tmp_path):
@@ -216,6 +225,23 @@ def test_the_log_and_the_dry_run_still_show_the_prompt(tmp_path):
     res = R.run_step(cfg, ClaudeHarness(cfg), "plan", "THE-PROMPT-TEXT", tmp_path, "rid", None,
                      dry_run=True, kind="plan")
     assert "THE-PROMPT-TEXT" in res.log and "stdin" in res.log
+
+
+def test_codex_dry_run_shows_the_stdin_prompt_instead_of_argv(tmp_path):
+    cfg = _cfg(tmp_path)
+    res = R.run_step(cfg, CodexHarness(cfg), "plan", "CODEX-DRY-RUN-PROMPT", tmp_path, "rid", None,
+                     dry_run=True, kind="plan")
+    assert "CODEX-DRY-RUN-PROMPT" in res.log and "--- prompt (stdin) ---" in res.log
+    assert not any("CODEX-DRY-RUN-PROMPT" in arg for arg in res.log.split("--- prompt (stdin) ---")[0].split())
+
+
+def test_copilot_dry_run_shows_the_private_prompt_file(tmp_path):
+    cfg = _cfg(tmp_path)
+    prompt = "COPILOT-DRY-RUN-PROMPT-" + "x" * 40_000
+    res = R.run_step(cfg, CopilotHarness(cfg), "plan", prompt, tmp_path, "rid", None,
+                     dry_run=True, kind="plan")
+    assert "--- prompt (file:" in res.log and prompt in res.log
+    assert prompt not in res.log.split("--- prompt (file:")[0]
 
 
 # ---------------- S6: @file stays inside the project ----------------

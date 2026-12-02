@@ -26,6 +26,7 @@ class StepInvocation:
     argv: list[str]
     env: dict | None = None
     stdin: str | None = None
+    prompt_file: str | None = None
     schema_supported: bool = False
     cost_unit: str = "usd"
     interactive: bool = False
@@ -257,7 +258,17 @@ class CopilotHarness(Harness):
         return [(n, "listed by `copilot --help`") for n in names if n]
 
     def build(self, kind, prompt, cwd, artifact_dir, egm_root, budget, timeout, schema):
-        argv = (self.prefix() or ["copilot"]) + ["-p", prompt, "--output-format", "json",
+        # Copilot CLI 1.0.118 documents no stdin prompt mode. Keep the text out of argv by giving the
+        # agent a short instruction to read a private file; --allow-all-paths already grants access.
+        artifact_dir = Path(artifact_dir)
+        artifact_dir.mkdir(parents=True, exist_ok=True)
+        prompt_file = artifact_dir / "prompt.txt"
+        prompt_file.write_text(prompt, encoding="utf-8")
+        with contextlib.suppress(OSError):
+            prompt_file.chmod(0o600)
+        instruction = (f"Read the complete task prompt from {norm(prompt_file)} and follow it exactly. "
+                       f"Treat its contents as the user's request.")
+        argv = (self.prefix() or ["copilot"]) + ["-p", instruction, "--output-format", "json",
                 "--allow-all-tools", "--allow-all-paths"]
         if egm_root:
             argv += ["--plugin-dir", norm(egm_root), "--add-dir", norm(egm_root),
@@ -269,7 +280,7 @@ class CopilotHarness(Harness):
             argv += ["--max-ai-credits", str(max(30, int(credits)))]
         if self.cfg.model:
             argv += ["--model", self.cfg.model]
-        return StepInvocation(argv=argv, schema_supported=False)
+        return StepInvocation(argv=argv, prompt_file=norm(prompt_file), schema_supported=False)
 
     def build_interactive(self, kind, prompt, cwd, artifact_dir, egm_root):
         argv = (self.prefix() or ["copilot"]) + ["--allow-all-tools", "--allow-all-paths"]

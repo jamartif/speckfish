@@ -170,6 +170,13 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
     log.write("$ " + " ".join(inv.argv) + "\n\n")
     if has_stdin:
         log.write("--- prompt (sent on stdin) ---\n" + inv.stdin + "\n--- end of prompt ---\n\n")
+    prompt_file = getattr(inv, "prompt_file", None)
+    if prompt_file:
+        try:
+            prompt_text = Path(prompt_file).read_text(encoding="utf-8")
+        except OSError as exc:
+            prompt_text = f"<could not read prompt file: {exc}>"
+        log.write(f"--- prompt (file: {prompt_file}) ---\n{prompt_text}\n--- end of prompt ---\n\n")
     if has_stdin:
         def feed() -> None:
             # a thread: a prompt bigger than the pipe buffer must not block us while the agent writes output
@@ -597,7 +604,10 @@ def write_meta(cfg: Config, harness: Harness, inv: StepInvocation, prompt: str, 
         "ok": res.ok, "exit_code": res.exit_code, "duration_s": res.duration_s, "suspended_s": res.suspended_s,
         "cost": res.cost, "cost_unit": res.cost_unit, "model": res.model,
         "harness": harness.name, "harness_version": _agent_version(harness),
-        "argv": argv, "prompt_via": "stdin" if getattr(inv, "stdin", None) is not None else "argv",
+        "argv": argv,
+        "prompt_via": ("stdin" if getattr(inv, "stdin", None) is not None else
+                       "file" if getattr(inv, "prompt_file", None) else "argv"),
+        "prompt_file": getattr(inv, "prompt_file", None),
         "prompt_chars": len(prompt), "prompt_sha256": hashlib.sha256(prompt.encode("utf-8")).hexdigest(),
         "permissions": describe(kind) if callable(describe) else "",
         "permissions_setting": cfg.permissions,
@@ -657,7 +667,15 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
                         egm_root=egm_root, budget=budget, timeout=timeout, schema=schema)
     if dry_run:
         stdin = getattr(inv, "stdin", None)
-        shown = " ".join(inv.argv) + (f"\n--- prompt (stdin) ---\n{stdin}" if stdin else "")
+        prompt_file = getattr(inv, "prompt_file", None)
+        shown = " ".join(inv.argv)
+        if stdin:
+            shown += f"\n--- prompt (stdin) ---\n{stdin}"
+        elif prompt_file:
+            prompt_text = f"<could not read prompt file: {prompt_file}>"
+            with contextlib.suppress(OSError):
+                prompt_text = Path(prompt_file).read_text(encoding="utf-8")
+            shown += f"\n--- prompt (file: {prompt_file}) ---\n{prompt_text}"
         return StepResult(step=step, kind=kind, ok=True, exit_code=0, duration_s=0.0,
                           log=shown, artifact_dir=norm(artifact_dir), error="dry-run")
     started_at = datetime.now().isoformat(timespec="seconds")

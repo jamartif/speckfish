@@ -98,11 +98,14 @@ def test_claude_argv(tmp_path):
 def test_copilot_argv(tmp_path):
     cfg = _cfg(tmp_path)
     h = CopilotHarness(cfg)
-    inv = h.build("review", "prompt", tmp_path, tmp_path / "art", tmp_path / "egm",
+    prompt = "UNIQUE-COPI-PROMPT"
+    inv = h.build("review", prompt, tmp_path, tmp_path / "art", tmp_path / "egm",
                   budget=None, timeout=60, schema=None)
     a = inv.argv
     assert "-p" in a and "--agent" in a and "--allow-all-tools" in a
     assert "--max-ai-credits" in a and "--output-format" in a
+    assert inv.prompt_file and prompt not in a
+    assert Path(inv.prompt_file).read_text(encoding="utf-8") == prompt
     assert not inv.schema_supported
 
 
