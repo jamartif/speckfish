@@ -161,19 +161,26 @@ def test_chunk_scope_documentation_uses_the_run_id():
     assert "<feature>/<rid>/chunk-<n>" in source
 
 
-def test_write_decisions_does_not_steal_a_65_second_lock(tmp_path, monkeypatch):
+def test_os_lock_cannot_be_stolen_when_mtime_is_two_hours_old(tmp_path):
     root = tmp_path / "a"
     (root / ".speckfish").mkdir(parents=True)
-    path = _journal(root)
-    path.parent.mkdir(parents=True, exist_ok=True)
-    lock = path.with_name(path.name + ".lock")
-    lock.write_text("held", encoding="utf-8")
-    old = time.time() - 65
-    os.utime(lock, (old, old))
-    monkeypatch.setattr(L, "DECISIONS_LOCK_TIMEOUT", 0.05)
-    with pytest.raises(L.JournalLockError, match="could not acquire"):
-        L._write_decisions(root, {"findings": {}})
-    assert lock.exists()
+    with L.decisions_lock(root) as held:
+        assert held is True
+        lock = _journal(root).with_name(_journal(root).name + ".lock")
+        old = time.time() - 7200
+        os.utime(lock, (old, old))
+        result: list[bool] = []
+
+        def contender():
+            with L.decisions_lock(root, timeout=2) as acquired:
+                result.append(acquired)
+
+        thread = threading.Thread(target=contender)
+        thread.start()
+        time.sleep(0.15)
+        assert result == []
+    thread.join(timeout=5)
+    assert result == [True]
 
 
 def test_failed_journal_lock_does_not_start_the_agent(tmp_path, monkeypatch):

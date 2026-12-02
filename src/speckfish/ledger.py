@@ -18,14 +18,15 @@ import hashlib
 import json
 import os
 import re
+import time
 from datetime import datetime
 from pathlib import Path
+from typing import Any, cast
 
 from .store import file_lock, read_json_cached, write_bytes_atomic, write_json_atomic, write_text_atomic
 
 MAX_ROUNDS = 3
 DECISIONS_LOCK_TIMEOUT = 3600
-DECISIONS_LOCK_STALE = 3600
 SAME_FILE = 0.5          # Jaccard overlap of the words that makes two findings of one file the same finding
 SAME_CLASS = 0.2         # ... and of one class, whatever the file
 OUTCOMES = ("fixed", "false", "intentional", "irrelevant")
@@ -76,10 +77,68 @@ class JournalLockError(SystemExit):
     """The human journal lock could not be acquired."""
 
 
+class _JournalLock:
+    """An OS-owned lock: POSIX flock, Windows msvcrt locking. It has no mtime-based staleness."""
+
+    def __init__(self, path: Path, timeout: float | None = None):
+        self.path = Path(path)
+        self.timeout = DECISIONS_LOCK_TIMEOUT if timeout is None else timeout
+        self.fd = -1
+
+    def _try_lock(self, fd: int) -> None:
+        if os.name == "nt":
+            import msvcrt
+            module = cast(Any, msvcrt)
+            if os.fstat(fd).st_size == 0:
+                os.write(fd, b"\0")
+            os.lseek(fd, 0, os.SEEK_SET)
+            module.locking(fd, module.LK_NBLCK, 1)
+        else:
+            import fcntl
+            module = cast(Any, fcntl)
+            module.flock(fd, module.LOCK_EX | module.LOCK_NB)
+
+    def __enter__(self) -> bool:
+        self.path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        deadline = time.monotonic() + max(0.0, float(self.timeout))
+        while True:
+            fd = -1
+            try:
+                fd = os.open(self.path, os.O_CREAT | os.O_RDWR, 0o600)
+                self._try_lock(fd)
+                self.fd = fd
+                return True
+            except OSError:
+                if fd >= 0:
+                    with contextlib.suppress(OSError):
+                        os.close(fd)
+                if time.monotonic() >= deadline:
+                    return False
+                time.sleep(0.02)
+
+    def __exit__(self, *_exc: object) -> None:
+        if self.fd < 0:
+            return
+        try:
+            if os.name == "nt":
+                import msvcrt
+                module = cast(Any, msvcrt)
+                os.lseek(self.fd, 0, os.SEEK_SET)
+                module.locking(self.fd, module.LK_UNLCK, 1)
+            else:
+                import fcntl
+                module = cast(Any, fcntl)
+                module.flock(self.fd, module.LOCK_UN)
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(self.fd)
+            self.fd = -1
+
+
 def _write_decisions(root: Path, data: dict) -> None:
     path = _decisions_file(root)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    with file_lock(path, timeout=DECISIONS_LOCK_TIMEOUT, stale=DECISIONS_LOCK_STALE) as acquired:
+    with decisions_lock(root) as acquired:
         if not acquired:
             raise JournalLockError("could not acquire the human decision journal lock; try again")
         current = read_json_cached(path)
@@ -203,9 +262,10 @@ def restore_if_changed(root: Path, before: bytes | None) -> tuple[bool, str]:
     return True, ""
 
 
-def decisions_lock(root: Path):
-    """The global lock for the human journal; hold it across an agent run and its restore."""
-    return file_lock(_decisions_file(root), timeout=DECISIONS_LOCK_TIMEOUT, stale=DECISIONS_LOCK_STALE)
+def decisions_lock(root: Path, timeout: float | None = None):
+    """The OS lock for the human journal; hold it across an agent run and its restore."""
+    path = _decisions_file(root)
+    return _JournalLock(path.with_name(path.name + ".lock"), timeout=timeout)
 
 
 def decisions_snapshot(root: Path, *, lock: bool = True) -> bytes | None:
@@ -221,7 +281,9 @@ def decisions_snapshot(root: Path, *, lock: bool = True) -> bytes | None:
 
     if not lock:
         return read()
-    with decisions_lock(root):
+    with decisions_lock(root) as acquired:
+        if not acquired:
+            raise JournalLockError("could not acquire the human decision journal lock")
         return read()
 
 
@@ -252,7 +314,9 @@ def restore_decisions_if_changed(root: Path, before: bytes | None, *, lock: bool
 
     if not lock:
         return restore()
-    with decisions_lock(root):
+    with decisions_lock(root) as acquired:
+        if not acquired:
+            return True, "could not acquire the human decision journal lock to restore it"
         return restore()
 
 
@@ -485,7 +549,6 @@ def stats(root: Path, feature: str | None = None) -> dict:
 
 
 __all__ = [
-    "DECISIONS_LOCK_STALE",
     "DECISIONS_LOCK_TIMEOUT",
     "HUMAN_CLOSED",
     "MAX_ROUNDS",
