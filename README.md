@@ -325,6 +325,18 @@ implements in chunks of `--chunk` tasks (default 5, each ticked in `tasks.md`), 
 implements once more. `--budget` stops before the next step and passes the remainder to every agent call (for example `--max-budget-usd` to Claude). Exit codes:
 `0` clean · `1` blockers left after the rounds · `2` a step failed · `3` quota, credentials or budget.
 
+When several independent design features remain, `--jobs N` advances up to N of them concurrently. The
+default is one at a time; the shared budget is still accounted for across workers and `go.json` keeps
+feature order. `--jobs > 1` is refused with `--implement` or `--review-chunks`, because their risk snapshot
+covers the whole repository.
+
+`--review-spec` (or `--stage feature_spec`) runs a light EGM review of each spec before its plan. It only
+applies to features without `plan.md`; blockers stop the chain so the spec can be fixed first.
+
+`--fallback <agent>` covers the whole `go` chain: `specify`, split inventory, planning, tasks, analyze,
+review/revise, implementation and drift. After a quota or credential stop, the fallback stays selected for
+the remaining steps and features of that run.
+
 ### Tasks only a person can do, and tasks the agent cannot finish
 
 - Mark a task `[MANUAL]` in `tasks.md` (e.g. `- [ ] T002 [MANUAL] Measure on the phone`) and `implement` never hands it to the agent; when only those are left the loop ends and lists them as yours. `status` shows `(+N yours)`.
@@ -1151,6 +1163,12 @@ The suite is hermetic: no network and no agent CLI is invoked (steps run with `-
 is monkeypatched). CI runs it on Ubuntu and Windows, Python 3.10 and 3.12, on every push. macOS lives in
 its own workflow (`tests-macos.yml`: weekly, on tags and manually) because this account's macOS runners
 queue and then get cancelled without executing a step — that says nothing about the code.
+
+`tests/test_e2e_fake_harness.py` runs `go` and `next` through the real CLI, runner and validators with a
+fake harness that writes the expected artifacts, without invoking an agent or the network.
+
+The former smoke suite is split by area under `tests/test_smoke_*.py` (CLI, editors, split, output,
+feature batches, and the `go`/`next` flow), so a failure names the subsystem instead of one large file.
 
 Branch → pull request → checks → squash merge. Details, including how a release is cut, are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
