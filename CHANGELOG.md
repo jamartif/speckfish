@@ -5,6 +5,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **EGM trust is rechecked at every boundary.** Trusted tree hashes are no longer cached across status,
+  require or record calls, so editing, adding or removing a plugin file in the same process revokes the
+  trust immediately; restoring the content restores it.
 - **Binary and large changes are opaque tier 2 evidence.** Files over 400 KB and binaries are hashed without
   loading their content into the diff; a changed hash produces a review and blocking decision. Metadata-only
   comparisons use the stored kind, size and SHA-256, so an unchanged binary in an earlier baseline is not
