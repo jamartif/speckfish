@@ -643,6 +643,10 @@ def build_parser() -> argparse.ArgumentParser:
     mode.add_argument("--reject", action="store_true", help="refuse it: its ticked tasks are unticked so they are redone")
     sp.add_argument("--feature", default=None, help="number, name or path (default: the one that has that entry)")
 
+    sp = sub.add_parser("slash", help=argparse.SUPPRESS)
+    sp.add_argument("key", help=argparse.SUPPRESS)
+    sp.add_argument("input", nargs="?", default="", help=argparse.SUPPRESS)
+
     sub.add_parser("status", help="where every feature stands, what is next and what it cost")
 
     sp = sub.add_parser("config", help="show or change the project defaults")
@@ -1075,6 +1079,25 @@ def cmd_findings(run: Run) -> int:
              f"{'' if r.get('anchored') else '[unanchored] '}{r['text'][:110]}" for r in rows]
     run.emit({"findings": rows}, "\n".join(lines) or "(no findings recorded yet)")
     return EXIT_OK
+
+
+def cmd_slash(run: Run) -> int:
+    """Internal exact-action wrapper used by generated slash commands."""
+    from . import editors
+    args = run.args
+    spec = editors.STEPS.get(args.key)
+    if spec is None:
+        msg = f"unknown slash key: {args.key}"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return EXIT_ENV
+    if args.input and not args.input.startswith("@"):
+        msg = "slash input must be @.speckfish/input.md"
+        run.emit({"error": msg}, f"ERROR: {msg}")
+        return EXIT_ENV
+    argv = ["--root", str(run.cfg.root), *spec["args"]]
+    if args.input:
+        argv.append(args.input)
+    return main(argv)
 
 
 def cmd_decide(run: Run) -> int:
@@ -1653,7 +1676,8 @@ HANDLERS = {
     "features": cmd_features, "config": cmd_config, "runs": cmd_runs, "report": cmd_report,
     "show": cmd_show, "brainstorm": cmd_explore, "draft": cmd_explore,
     **{name: cmd_skill for name in SKILL_SPECS},
-    "implement": cmd_implement, "verify": cmd_verify, "risk": cmd_risk, "findings": cmd_findings, "decide": cmd_decide,
+    "implement": cmd_implement, "verify": cmd_verify, "risk": cmd_risk, "findings": cmd_findings,
+    "decide": cmd_decide, "slash": cmd_slash,
 }
 
 
