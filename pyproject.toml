@@ -72,7 +72,6 @@ no_implicit_optional = true
 # Not yet typed: every error here is pre-existing (untyped helpers, argparse internals). Remove a module from
 # this list once `mypy` is clean for it; the strict list above only grows.
 [[tool.mypy.overrides]]
-module = ["speckfish.cli", "speckfish.steps", "speckfish.flow", "speckfish.runner", "speckfish.harnesses",
-          "speckfish.shell", "speckfish.tui", "speckfish.progress", "speckfish.editors", "speckfish.config",
-          "speckfish.prompts"]
+module = ["speckfish.cli", "speckfish.steps", "speckfish.flow", "speckfish.shell", "speckfish.tui",
+          "speckfish.editors", "speckfish.config", "speckfish.prompts"]
 ignore_errors = true

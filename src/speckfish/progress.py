@@ -122,8 +122,8 @@ def describe_command(command: str, root: str = "") -> str:
     def first_path() -> str:
         for m in _QUOTED.finditer(text):
             return rel(m.group(1))
-        m = re.search(r"(?:^|\s)([\w.\-]+(?:[/\\][\w.\- /\\]*)+)", text)
-        return rel(m.group(1)) if m else ""
+        fallback = re.search(r"(?:^|\s)([\w.\-]+(?:[/\\][\w.\- /\\]*)+)", text)
+        return rel(fallback.group(1)) if fallback else ""
 
     if _WRITE.search(text):
         target = first_path()
