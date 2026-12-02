@@ -231,6 +231,7 @@ def test_the_summary_says_what_the_agent_did():
 
 def test_a_real_step_records_its_activity(tmp_path):
     cfg = Config(root=tmp_path.resolve())
+    cfg.allowed_shell = frozenset({"plan"})
     events = [
         {"type": "assistant", "message": {"content": [
             {"type": "tool_use", "name": "Bash", "input": {"command": "git status"}},
@@ -253,6 +254,7 @@ def test_a_real_step_records_its_activity(tmp_path):
 def test_activity_does_not_leak_from_one_step_to_the_next(tmp_path):
     P._LAST = {"actions": 9, "commands": 9, "files": [], "subagents": []}
     cfg = Config(root=tmp_path.resolve())
+    cfg.allowed_shell = frozenset({"plan"})
 
     class Quiet(ClaudeHarness):
         def build(self, **kw):

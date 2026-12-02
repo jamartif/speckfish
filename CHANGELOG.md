@@ -5,6 +5,11 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Shell access is opt-in per step.** No step other than `implement` gets a shell by default. Spec Kit steps
+  need an explicit `--allow-shell kind[,kind]` for one run or `speckfish config allow_shell=...` saved in
+  `~/.speckfish/shell.json`; without it they fail with exit 3 before launching the agent. Claude profiles
+  deny `Bash`/`PowerShell` outside the grant, and Codex is rejected outside `implement` (including fallback).
+  `--allow-shell` is deliberately not a sandbox.
 - **The findings ledger is now control state.** An agent step that changes, creates, truncates or deletes
   `.speckfish/ledger.jsonl` fails and the exact previous content is restored. Human outcomes live in
   `~/.speckfish/ledger-decisions.json` (mode `0600`) and are only written from a confirmed terminal session;
