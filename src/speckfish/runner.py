@@ -727,19 +727,27 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
     started_at = datetime.now().isoformat(timespec="seconds")
     queues = decisions.snapshot(Path(cwd))         # only a person closes a decision: an agent must not touch them
     ledger_before = ledger.snapshot(Path(cwd))     # the agent never owns the findings ledger either
-    human_ledger_before = ledger.decisions_snapshot(Path(cwd))
     is_implement = kind == "implement"
     before_tasks = task_progress(Path(cwd)) if is_implement else None
     before_git = git_snapshot(Path(cwd)) if is_implement else None
     from . import progress as _progress
     _progress.take_last()                       # forget what an earlier step left
     stats: dict = {}
-    with _private_prompt_file(inv):
-        code, out, err, duration, timed_out, idle_closed = execute(
-            harness, inv, step, cwd, run_dir, timeout, stream, progress, label=label,
-            env_allowlist=cfg.env_allowlist, stats=stats)
+    human_lock = ledger.decisions_lock(Path(cwd))
+    human_lock.__enter__()
+    try:
+        human_ledger_before = ledger.decisions_snapshot(Path(cwd), lock=False)
+        try:
+            with _private_prompt_file(inv):
+                code, out, err, duration, timed_out, idle_closed = execute(
+                    harness, inv, step, cwd, run_dir, timeout, stream, progress, label=label,
+                    env_allowlist=cfg.env_allowlist, stats=stats)
+        finally:
+            human_changed, human_restore_error = ledger.restore_decisions_if_changed(
+                Path(cwd), human_ledger_before, lock=False)
+    finally:
+        human_lock.__exit__(None, None, None)
     ledger_changed, ledger_restore_error = ledger.restore_if_changed(Path(cwd), ledger_before)
-    human_changed, human_restore_error = ledger.restore_decisions_if_changed(Path(cwd), human_ledger_before)
     activity = _progress.take_last()
     idle_limit = int(env_number("SPECKFISH_IDLE_SECONDS", 600))
     if idle_closed and not timed_out:
@@ -847,27 +855,33 @@ def run_interactive(cfg: Config, harness: Harness, step: str, prompt: str, cwd: 
     started_at = datetime.now().isoformat(timespec="seconds")
     queues = decisions.snapshot(Path(cwd))
     ledger_before = ledger.snapshot(Path(cwd))
-    human_ledger_before = ledger.decisions_snapshot(Path(cwd))
     log_path = run_dir / "logs" / f"{step}.log"
     write_text_atomic(log_path, "$ " + " ".join(inv.argv) + "\n\n"
                       "(interactive: the transcript lives in the operator terminal)\n", private=True)
     started = time.time()
+    human_lock = ledger.decisions_lock(Path(cwd))
+    human_lock.__enter__()
     try:
-        proc = subprocess.Popen(inv.argv, cwd=str(cwd),
-                                env={**os.environ, **(inv.env or {})})
-    except OSError as e:
-        res = StepResult(step=step, ok=False, exit_code=126, duration_s=0.0, interactive=True,
-                         error=f"cannot launch {inv.argv[0]}: {e}",
-                         artifact_dir=norm(artifact_dir), log=norm(log_path))
-        record_state(cfg, run_dir, run_id, res, step, harness, started_at)
-        return res
-    try:
-        code = proc.wait()
-    except KeyboardInterrupt:
-        _kill_tree(proc)
-        code = 130
-    ledger_changed, ledger_restore_error = ledger.restore_if_changed(Path(cwd), ledger_before)
-    human_changed, human_restore_error = ledger.restore_decisions_if_changed(Path(cwd), human_ledger_before)
+        human_ledger_before = ledger.decisions_snapshot(Path(cwd), lock=False)
+        try:
+            proc = subprocess.Popen(inv.argv, cwd=str(cwd),
+                                    env={**os.environ, **(inv.env or {})})
+        except OSError as e:
+            res = StepResult(step=step, ok=False, exit_code=126, duration_s=0.0, interactive=True,
+                             error=f"cannot launch {inv.argv[0]}: {e}",
+                             artifact_dir=norm(artifact_dir), log=norm(log_path))
+            record_state(cfg, run_dir, run_id, res, step, harness, started_at)
+            return res
+        try:
+            code = proc.wait()
+        except KeyboardInterrupt:
+            _kill_tree(proc)
+            code = 130
+        ledger_changed, ledger_restore_error = ledger.restore_if_changed(Path(cwd), ledger_before)
+    finally:
+        human_changed, human_restore_error = ledger.restore_decisions_if_changed(
+            Path(cwd), human_ledger_before, lock=False)
+        human_lock.__exit__(None, None, None)
     touched, restore_failures = decisions.restore_changed(Path(cwd), queues)
     res = StepResult(step=step, ok=(code == 0), exit_code=code,
                      duration_s=round(time.time() - started, 1), interactive=True,

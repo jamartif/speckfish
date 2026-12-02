@@ -195,55 +195,57 @@ def restore_if_changed(root: Path, before: bytes | None) -> tuple[bool, str]:
     return True, ""
 
 
-def _project_bytes(value: object) -> bytes:
-    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+def decisions_lock(root: Path):
+    """The global lock for the human journal; hold it across an agent run and its restore."""
+    return file_lock(_decisions_file(root), timeout=3600, stale=3600)
 
 
-def decisions_snapshot(root: Path) -> bytes | None:
-    """The `projects[root]` entry before an agent runs, or None when it does not exist.
-
-    Snapshotting only our project is what lets another project keep a decision made while this agent runs.
-    """
+def decisions_snapshot(root: Path, *, lock: bool = True) -> bytes | None:
+    """The complete human journal before an agent runs, or None when it does not exist."""
     path = _decisions_file(root)
-    key = str(Path(root).resolve())
-    with file_lock(path):
-        data = read_json_cached(path)
-        projects = data.get("projects") if isinstance(data, dict) else None
-        if not isinstance(projects, dict) or key not in projects:
+    def read() -> bytes | None:
+        try:
+            return path.read_bytes()
+        except FileNotFoundError:
             return None
-        return _project_bytes(projects[key])
+        except OSError:
+            return b""                              # an unreadable journal is still protected by a failed restore
+
+    if not lock:
+        return read()
+    with decisions_lock(root):
+        return read()
 
 
-def restore_decisions_if_changed(root: Path, before: bytes | None) -> tuple[bool, str]:
-    """Restore only `projects[root]` when an agent changed it, preserving every other project."""
+def restore_decisions_if_changed(root: Path, before: bytes | None, *, lock: bool = True) -> tuple[bool, str]:
+    """Restore the complete human journal when an agent changed it. (changed, error)."""
     path = _decisions_file(root)
-    key = str(Path(root).resolve())
-    with file_lock(path):
-        data = read_json_cached(path)
-        out = dict(data) if isinstance(data, dict) else {}
-        projects = dict(out.get("projects") or {}) if isinstance(out.get("projects"), dict) else {}
-        current = _project_bytes(projects[key]) if key in projects else None
+
+    def restore() -> tuple[bool, str]:
+        try:
+            current = path.read_bytes()
+        except FileNotFoundError:
+            current = None
+        except OSError as exc:
+            return True, f"could not read the human decision journal to restore it: {exc}"
         if current == before:
             return False, ""
         try:
             if before is None:
-                projects.pop(key, None)
-            else:
-                projects[key] = json.loads(before.decode("utf-8"))
-            out["projects"] = projects
-            if projects or set(out) != {"projects"}:
-                write_json_atomic(path, out)
-            elif path.exists():
                 path.unlink()
-            after = read_json_cached(path)
-            after_projects = after.get("projects") if isinstance(after, dict) else None
-            after_value = after_projects.get(key) if isinstance(after_projects, dict) and key in after_projects else None
-            after_bytes = _project_bytes(after_value) if after_value is not None else None
-            if after_bytes != before:
+            else:
+                write_bytes_atomic(path, before)
+            after = path.read_bytes() if path.exists() else None
+            if after != before:
                 return True, "the human decision journal changed and could not restore it exactly"
-        except (OSError, ValueError, UnicodeDecodeError) as exc:
+        except (OSError, UnicodeDecodeError) as exc:
             return True, f"the human decision journal changed and could not restore it: {exc}"
-    return True, ""
+        return True, ""
+
+    if not lock:
+        return restore()
+    with decisions_lock(root):
+        return restore()
 
 
 # ---------------- the state of a scope ----------------
@@ -473,6 +475,7 @@ __all__ = [
     "OUTCOMES",
     "append",
     "class_of",
+    "decisions_lock",
     "decisions_snapshot",
     "file_of",
     "is_anchored",

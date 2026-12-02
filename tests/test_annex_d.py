@@ -86,9 +86,10 @@ def test_other_projects_keep_decisions_written_while_agent_a_runs(tmp_path):
                          "at": L._now()}])
     writer = threading.Thread(target=lambda: (time.sleep(0.05), L.set_outcome(root_b, "F1", "false")))
     writer.start()
-    R.run_step(Config(root=root_a), _step_harness("import time; time.sleep(0.2)"), "plan", "p",
-               root_a, "rid", None, kind="plan", stream=False, progress=False)
+    res = R.run_step(Config(root=root_a), _step_harness("import time; time.sleep(0.2)"), "plan", "p",
+                     root_a, "rid", None, kind="plan", stream=False, progress=False)
     writer.join(timeout=5)
+    assert res.ok is True
     assert L._decisions(root_b)["findings"]["F1"]["outcome"] == "false"
 
 
@@ -104,6 +105,20 @@ def test_agent_a_manipulation_is_reverted_but_project_b_survives(tmp_path):
                      "plan", "p", root_a, "rid", None, kind="plan", stream=False, progress=False)
     assert res.ok is False and "human decision journal" in res.error
     assert L._decisions(root_a)["findings"]["F1"]["outcome"] == "false"
+    assert L._decisions(root_b)["findings"]["F1"]["outcome"] == "false"
+
+
+def test_agent_a_editing_project_b_is_reverted(tmp_path):
+    root_a = tmp_path.resolve() / "a"
+    root_b = tmp_path.resolve() / "b"
+    for root in (root_a, root_b):
+        (root / ".speckfish").mkdir(parents=True)
+        L.append(root, [{"type": "finding", "id": "F1", "scope": "x", "text": "src/a.py:1 fails",
+                         "at": L._now()}])
+        L.set_outcome(root, "F1", "false")
+    res = R.run_step(Config(root=root_a), _step_harness(_human_script(root_b, "intentional")),
+                     "plan", "p", root_a, "rid", None, kind="plan", stream=False, progress=False)
+    assert res.ok is False and "human decision journal" in res.error
     assert L._decisions(root_b)["findings"]["F1"]["outcome"] == "false"
 
 
