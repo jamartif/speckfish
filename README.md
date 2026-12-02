@@ -932,11 +932,10 @@ Two things measured on codex-cli 0.169, both now handled by the adapter:
 `speckfish` now also **verifies the artifact** instead of trusting the exit code: a `specify` run that
 writes no `specs/*/spec.md` is reported as a failure.
 
-Expect less than with Claude: `specify` and `plan` work (a 102-line spec in ~2 min on a cheap model);
-the EGM review is multi-stage and depends on the agent spawning subagents cooperatively — with a
-non-frontier model it wrote the first two stage reports and then looped on `SpawnAgent`/`Wait`.
-For the review, use Claude Code. Copilot is only for
-`implement`: read-only steps reject it rather than silently granting all tools and paths.
+Codex is now limited to `implement`; its historical Spec Kit experiments are not available through this
+adapter. Use Claude for `specify`, `plan`, `tasks`, `analyze`, `review`, `drift` and `split`.
+Copilot is also limited to `implement`: non-implement steps reject both rather than silently granting
+all tools and paths.
 
 ### Which agent runs, and which model
 
