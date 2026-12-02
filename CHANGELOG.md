@@ -9,7 +9,7 @@ Every release is published with the wheel, the source distribution and `SHA256SU
   and has no per-step profile. `review`, `drift`, `split` and any other non-implement step now reject it
   with exit 3 and suggest Claude or Codex; a fallback to Copilot on a read-only step fails the same way
   instead of silently gaining every tool. Step metadata records the effective harness and
-  `permission_source` (`user`, `repo` or `auto`).
+  `permission_source` (`user` or `auto`; repository values are ignored).
 - **`verify` consent is bound to the exact `check:` list.** `config verify=true` records a hash of the
   ordered commands; if `tasks.md` changes or gains a check, `speckfish verify` and `implement --verify`
   list it and ask again. `--yes` accepts only that execution and does not move the saved hash. A check
