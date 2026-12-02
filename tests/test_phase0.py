@@ -13,7 +13,7 @@ from speckfish import prompts as P
 from speckfish import runner as R
 from speckfish import steps as S
 from speckfish.config import Config
-from speckfish.harnesses import CodexHarness
+from speckfish.harnesses import ClaudeHarness, CodexHarness
 from speckfish.runner import StepResult
 
 REPORT = """# Consolidated review
@@ -92,7 +92,9 @@ def test_the_split_inventory_is_not_a_spec(tmp_path):
 def test_drift_artifact_dir_follows_the_step_label(tmp_path):
     cfg = _cfg(tmp_path)
     feat = _feature(tmp_path, "001-a")
-    res = S.do_drift(cfg, str(feat), "rid", CodexHarness(cfg), dry_run=True,
+    h = ClaudeHarness(cfg)
+    h.slash_commands = False
+    res = S.do_drift(cfg, str(feat), "rid", h, dry_run=True,
                      step_name="drift-001-a")
     assert res.artifact_dir.endswith("artifacts/drift-001-a")
     assert "artifacts/drift-001-a" in res.log          # the prompt tells the agent the same folder

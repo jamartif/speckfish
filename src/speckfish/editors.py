@@ -255,10 +255,10 @@ def permission_command(cmd: str) -> tuple[str, str]:
 CLAUDE_TMPL = """---
 description: {desc}
 argument-hint: {hint}
-allowed-tools: Bash({cmd}:*), Read, Glob, Grep, Write(.speckfish/input.md)
+allowed-tools: Bash({slash}:*), Read, Glob, Grep, Write(.speckfish/input.md)
 ---
 
-Run `{cmd} {cli}{argpart}` from the repository root (no argument is fine; the CLI picks the
+Run `{slash}{argpart}` from the repository root (no argument is fine; the CLI picks the
 latest feature) and then read the newest `.speckfish/runs/*/state.json` plus the Markdown reports
 it produced. Report back: verdict, blockers/majors/nits, cost, and the report paths.
 
@@ -271,12 +271,12 @@ nothing, run the command without an argument and do not reuse the file from an e
 
 
 def claude_command(key: str, spec: dict, cmd: str, tag: str | None = None) -> str:
-    cli = " ".join(spec["args"])
     argpart = " @.speckfish/input.md" if spec["hint"] else ""
     cmd = permission_command(cmd)[0]
+    slash = f"{cmd} slash {key}"
     user_text = user_text_block(tag) if spec["hint"] else ""
     return CLAUDE_TMPL.format(desc=spec["desc"], hint=spec["hint"] or "", user_text=user_text,
-                              cmd=cmd, cli=cli, step=spec["args"][0], argpart=argpart)
+                              slash=slash, argpart=argpart, step=key)
 
 
 # ---------------- Codex prompts ----------------
