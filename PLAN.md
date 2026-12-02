@@ -8,7 +8,8 @@ Estado de partida: 151 tests en verde (`pytest tests`), Claude y Copilot verific
 
 ## Fase 0 — Errores que corregir ya
 
-**Estado: hecha** en la rama `fix/phase0-batches` (tests en `tests/test_phase0.py`, 176 en verde, ruff limpio). Pendiente de PR.
+**Estado: hecha y en `main`.** Los 13 errores y la higiene siguiente tienen regresiones en
+`tests/test_phase0.py`; la suite completa, Ruff y la CI están en verde.
 
 Hallazgo adicional: el `speckfish` instalado en editable apuntaba a otra copia (`C:\Users\javie\dev\sdd-lab\speckfish`), así que `pytest` probaba esa y no este repo. Corregido con `pythonpath = ["src"]`.
 
@@ -30,16 +31,19 @@ Hallazgo adicional: el `speckfish` instalado en editable apuntaba a otra copia (
 
 Higiene:
 
-- [ ] `testpaths = ["tests"]` en `pyproject.toml`.
-- [ ] Añadir `ruff` a las dependencias de desarrollo y a la CI.
-- [ ] Corregir la firma de `execute` (dice 5 valores, devuelve 6).
-- [ ] Un test de regresión por cada fila de la tabla.
+- [x] `testpaths = ["tests"]` en `pyproject.toml`.
+- [x] `ruff` está en las dependencias de desarrollo y lo ejecutan la CI de tests y la de PR.
+- [x] La firma de `execute` declara los seis valores que devuelve.
+- [x] Hay un test de regresión por cada fila de la tabla.
 
 **Causa común de 1–4:** la misma cadena se usa como tipo de paso y como etiqueta del artefacto. La solución de fondo es pasar `kind` y `label` por separado en toda la cadena (Fase 2).
 
 ## Fase 1 — Menos pasos (objetivo del producto)
 
-**Estado: hecha en la rama `feat/phase1-go`** (apilada sobre la Fase 2; 220 tests). Hecho: `go`, `revise`, bucle drift → converge dentro de `go --implement`, `next`, `status`, `--budget`. Por hacer: validarlo con un agente real (todo está probado con agentes simulados) y `--fallback` ya aplica a toda la cadena de `go`.
+**Estado: hecha y en `main`.** Incluye `go`, `revise`, el bucle drift → converge dentro de
+`go --implement`, `next`, `status`, `--fallback` en toda la cadena y `--budget` global, cuyo saldo
+restante se pasa también al paso en curso. La validación de extremo a extremo con cada proveedor sigue
+siendo evidencia separada de los tests con harness simulados.
 
 1. **`speckfish go "<idea|@brief>"`**: un solo comando que recorre el ciclo:
    - `init` si falta.
@@ -58,7 +62,11 @@ Higiene:
 
 ## Fase 2 — Arquitectura
 
-**Estado: hecha en la rama `refactor/phase2-kind-label`** (apilada sobre la Fase 0; 191 tests en verde). Hecho: `kind`/`label` separados, `registry.py`, `workspace.py`, `run_batch` único, tabla `HANDLERS`, `Harness.slash_commands`. Queda: que el harness genere el prompt completo (`h.render`) y los `.result.json` por etiqueta en todos los caminos (el de `run_interactive` sigue usando el nombre del paso). Hallazgo: `speckfish review` sin flags salía con 2 en silencio desde #28; arreglado y con test.
+**Estado: hecha y en `main`.** Incluye `kind`/`label` separados, `registry.py`, `workspace.py`,
+`run_batch` único, la tabla `HANDLERS` y `Harness.slash_commands`. Queda como seguimiento menor que el
+harness centralice la generación completa del prompt (`h.render`) y que `run_interactive` use también la
+etiqueta para sus resultados. El fallo de `speckfish review` sin flags que salía con 2 en silencio desde
+#28 está corregido y tiene test.
 
 - **Registro de pasos**: cada paso declara nombre, requisitos, salidas, schema, validador y clave de timeout. `go` y `next` salen del registro y desaparecen los `if step == ...` de `postprocess`.
 - **El harness genera su propio prompt** (`h.render(kind, ...)`): elimina los seis `if h.name == "claude"` de `steps.py`.
