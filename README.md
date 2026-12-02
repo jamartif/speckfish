@@ -367,6 +367,11 @@ speckfish runs these itself (no agent), from the project root, and classifies ea
 
 The tier comes from the changed paths and from the added lines, so password hashing, session cookies, token signing or a secret assigned in `src/app.py` are tier 2 too. Names are matched as whole words (`auth_service.py` is auth, `author.py` is not) and test files are tier 1. Nothing the prompt or the agent says can lower a tier; `config risk_paths="src/legacy/*,ledger/"` (comma list) can only add tier-2 patterns.
 
+Symlinks are not followed: the diff shows `symlink -> <target>` as text and the path is tier 2. Sensitive
+ignored files such as `.env` are included and redacted as `<contenido redactado>` plus a SHA-256 before the
+diff reaches the reviewer; ordinary ignored build output is left out. A hardlink to an external file cannot
+be distinguished by `lstat` and remains outside this check.
+
 ### A review that converges: the findings ledger
 
 Every blocker a design review reports is recorded in `.speckfish/ledger.jsonl` (append-only). Per scope (`<feature>/doc` for `revise`, `<feature>/<chunk>` for chunk reviews):

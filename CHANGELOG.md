@@ -5,6 +5,10 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Risk treats symlinks and ignored secrets safely.** Paths are normalized and confined to the project;
+  symlink targets are recorded as `symlink -> …` without following them, and sensitive ignored paths such as
+  `.env` are included as tier 2. Their diff is replaced by `<contenido redactado>` plus a SHA-256; ordinary
+  ignored artifacts stay out. A hardlink to an external file remains outside this check.
 - **Shell access is opt-in per step.** No step other than `implement` gets a shell by default. Spec Kit steps
   need an explicit `--allow-shell kind[,kind]` for one run or `speckfish config allow_shell=...` saved in
   `~/.speckfish/shell.json`; without it they fail with exit 3 before launching the agent. Claude profiles
