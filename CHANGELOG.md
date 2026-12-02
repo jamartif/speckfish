@@ -8,6 +8,15 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 - **`go --review-spec` asks Goldfish to review the feature spec before planning.** It runs EGM with
   `Step=feature_spec` only for features that do not have `plan.md` yet; blockers or a failed review stop
   the chain before planning. `--stage feature_spec` is accepted as an alias.
+- **`go --fallback` now covers the whole chain.** The choice applies to `specify` and the split inventory,
+  not only to batches and `advance`; once the primary harness runs out of quota or credentials, the chosen
+  fallback stays selected for the remaining steps and features of that `go`.
+- **Development: `go` and `next` have a true end-to-end test.** A fake harness runs through the real CLI,
+  flow, runner and validators, writing `spec.md`, `plan.md`, `tasks.md`, the review report and the drift
+  report. The test covers a full `go` chain and a single-step `next` without invoking an agent.
+- **Development: the smoke suite is split by area.** The former 2,100-line `tests/test_smoke.py` is now six
+  modules (CLI, editors, split, output, feature batches and `go`/`next` flow). All 152 test functions and
+  their assertions are unchanged, so failures point to a smaller file.
 - **Run files are private from the moment they are created.** On POSIX, `.speckfish`, runs, logs,
   artifacts and evidence folders are `0700`; logs, prompts, evidence, `state.json`, result and metadata
   files, and their atomic temporaries are opened `0600` before any content is written. Windows relies on

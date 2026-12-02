@@ -874,6 +874,8 @@ def do_specify_split(cfg: Config, material: str, run_id: str | None = None,
                          cfg.root, rid, cfg.egm_path(), schema=prompts.SPLIT_SCHEMA,
                          stream=stream, dry_run=dry_run, kind="split", budget=budget)
     out["steps"]["split"] = inventory.to_dict()
+    if not inventory.ok:
+        out["error_kind"] = inventory.error_kind
     payload = inventory_payload(inventory, cfg)
     features = payload.get("features") or []
     out["features"] = [f.get("title", "") for f in features]
@@ -918,6 +920,7 @@ def _specify_each(cfg: Config, h: Harness, rid: str, pairs: list[tuple[int, dict
             out["specs"].append({"feature": feat.get("title", ""), "path": norm(written)})
         if not res.ok:
             out["stopped_at"] = f"specify-{i}"
+            out["error_kind"] = res.error_kind
             break
         if review:
             spec = spec_path_from(res) or (latest_feature(cfg.root) or Path()) / "spec.md"
