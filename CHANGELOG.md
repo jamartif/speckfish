@@ -5,6 +5,11 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **`--budget` now caps the agent call in progress.** The remaining chain budget is passed through every
+  `do_*` step (including reconcile and chunk review/fix) as the next step's cap: Claude gets
+  `--max-budget-usd` and Copilot `--max-ai-credits`. The remainder is only used in the budget's unit, so a
+  fallback in another currency is still tracked separately.
+
 Done means evidence (PLAN.md, phase 4): speckfish runs the checks itself instead of trusting a ticked box.
 
 - **Done-checks in `tasks.md`.** A task may declare ``check: `<command>` `` on its line or on an indented line right below it. `parse_tasks` now also returns each task's `check` and its `refs` (`US1`, `FR-001`, `SC-001`). The `tasks` and `implement` prompts ask for a check on every task that changes behaviour.

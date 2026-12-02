@@ -119,6 +119,26 @@ def test_a_chunk_that_ticks_everything_needs_no_reconcile(tmp_path, monkeypatch)
     assert res.verdict == "2/2 of this chunk ticked  (3/5 overall)"
 
 
+def test_reconcile_gets_what_the_implementation_did_not_spend(tmp_path, monkeypatch):
+    feat = _feature(tmp_path)
+    seen = []
+
+    def do_skill(cfg, skill, args, rid, h, stream, dry, feature=None, step_name=None, budget=None):
+        seen.append(budget)
+        return StepResult(step=step_name, kind="implement", ok=False, exit_code=0, duration_s=1.0,
+                          error="implement finished without ticking a single task in tasks.md", cost=2.0)
+
+    def run_step(cfg, h, label, prompt, cwd, rid, egm, **k):
+        seen.append(k.get("budget"))
+        return StepResult(step=label, kind="reconcile", ok=True, exit_code=0, duration_s=1.0)
+
+    monkeypatch.setattr(S, "do_skill", do_skill)
+    monkeypatch.setattr(flow, "run_step", run_step)
+    res = flow.do_implement_chunk(_cfg(tmp_path), feat, "rid", NS(name="fake"), chunk=2, budget=5.0)
+    assert seen == [5.0, 3.0]
+    assert res.ok is False                       # this fake reconcile deliberately ticks nothing
+
+
 def test_code_written_but_not_ticked_is_reconciled(tmp_path, monkeypatch):
     """What happened on the real run: the agent did part of the work and left the boxes alone."""
     feat = _feature(tmp_path)
@@ -202,6 +222,26 @@ def test_the_budget_stops_before_the_next_chunk(tmp_path, monkeypatch):
     out = flow.implement_loop(_cfg(tmp_path), feat, "rid", NS(name="fake"), chunk=1,
                               budget=flow.Budget(3.0))
     assert len(calls) == 2 and out["stopped"] == "budget"
+
+
+def test_each_chunk_gets_only_the_budget_still_left(tmp_path, monkeypatch):
+    feat = _feature(tmp_path)
+    budgets = []
+
+    def chunk(cfg, feature, rid, h, chunk=15, stream=True, dry_run=False, skip=frozenset(),
+              budget=None):
+        budgets.append(budget)
+        pending = W.next_chunk(W.parse_tasks(feature / "tasks.md"), chunk)
+        _tick(feature, [pending[0]["id"]])
+        return StepResult(step="implement-x", kind="implement", ok=True, exit_code=0,
+                          duration_s=1.0, cost=1.0)
+
+    monkeypatch.setattr(flow, "do_implement_chunk", chunk)
+    out = flow.implement_loop(_cfg(tmp_path), feat, "rid",
+                              NS(name="fake", budget_unit="usd"), chunk=1,
+                              budget=flow.Budget(3.0))
+    assert budgets == [3.0, 2.0, 1.0]
+    assert out["stopped"] == "budget"
 
 
 def test_a_failed_chunk_stops_the_loop(tmp_path, monkeypatch):

@@ -94,6 +94,10 @@ def test_claude_argv(tmp_path):
     assert "acceptEdits" in a
     assert "Agent" in a                      # without Agent there are no Goldfish subagents
 
+    inv = h.build("plan", "prompt", tmp_path, tmp_path / "art", tmp_path / "egm",
+                  budget=3.75, timeout=60, schema=None)
+    assert inv.argv[inv.argv.index("--max-budget-usd") + 1] == "3.75"
+
 
 def test_copilot_argv(tmp_path):
     cfg = _cfg(tmp_path)

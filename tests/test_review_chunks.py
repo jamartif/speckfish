@@ -53,11 +53,14 @@ class Agents:
         self.review_prompts: list[str] = []
         self.fix_prompts: list[str] = []
         self.kinds: list[str] = []
+        self.budgets: list[float | None] = []
         self.root = feat.parent.parent
         monkeypatch.setattr(S, "do_skill", self.implement)
         monkeypatch.setattr(flow, "run_step", self.run_step)
 
-    def implement(self, cfg, skill, args, rid, h, stream, dry, feature=None, step_name=None):
+    def implement(self, cfg, skill, args, rid, h, stream, dry, feature=None, step_name=None,
+                  budget=None):
+        self.budgets.append(budget)
         for rel, text in self.code.items():
             p = self.root / rel
             p.parent.mkdir(parents=True, exist_ok=True)
@@ -72,6 +75,7 @@ class Agents:
     def run_step(self, cfg, h, label, prompt, cwd, rid, egm, **k):
         kind = k.get("kind")
         self.kinds.append(kind)
+        self.budgets.append(k.get("budget"))
         if kind == "review":
             self.review_prompts.append(prompt)
             blockers = self.reviews.pop(0) if self.reviews else []
@@ -116,6 +120,14 @@ def test_tier_1_gets_one_review_of_the_diff_file_and_nothing_else(tmp_path, monk
     assert not D.read(feat), "tier 1 asks nobody"
     assert res.cost == 1.5
     assert [r["type"] for r in L.read(cfg.root)] == ["round"]
+
+
+def test_chunk_review_gets_only_the_budget_still_left(tmp_path, monkeypatch):
+    cfg, feat = _project(tmp_path)
+    ag = Agents(monkeypatch, feat, {"src/app.py": "x = 1\ndef greet(name):\n    return name\n"}, [[]])
+    res = flow.do_implement_chunk(cfg, feat, "rid", NS(name="fake"), chunk=1, budget=3.0)
+    assert res.ok
+    assert ag.budgets == [3.0, 2.0]
 
 
 def test_tier_2_reviews_and_parks_the_chunk_for_a_person(tmp_path, monkeypatch):

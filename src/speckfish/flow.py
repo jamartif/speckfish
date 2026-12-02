@@ -310,9 +310,21 @@ def unique_label(cfg: Config, rid: str, base: str) -> str:
     return f"{base}-r{n}"
 
 
+def _budget_left(budget: float | None, *costs: float | None) -> float | None:
+    """What remains for later calls in the same chain after the calls already made."""
+    if budget is None:
+        return None
+    return max(0.0, float(budget) - sum(float(c or 0) for c in costs))
+
+
+def _budget_kwargs(budget: float | None) -> dict:
+    return {} if budget is None else {"budget": budget}
+
+
 def do_revise(cfg: Config, feature: Path, rid: str, harness, majors: bool = False,
               stream: bool = True, dry_run: bool = False, report: Path | None = None,
-              findings: list[str] | None = None) -> StepResult:
+              findings: list[str] | None = None,
+              budget: float | None = None) -> StepResult:
     """One fix pass over the feature's documents; `report` overrides the recorded review's report.
 
     `findings` (from the ledger) are the blockers not sent in an earlier round: only those are asked for.
@@ -325,7 +337,7 @@ def do_revise(cfg: Config, feature: Path, rid: str, harness, majors: bool = Fals
     prompt = S.with_language(revise_prompt(feature, report, majors, findings), cfg)
     before = _snapshot(feature)
     res = run_step(cfg, harness, label, prompt, cfg.root, rid, cfg.egm_path(), kind="revise",
-                   stream=stream, dry_run=dry_run)
+                   stream=stream, dry_run=dry_run, budget=budget)
     if res.ok and not dry_run and _snapshot(feature) == before:
         res.ok = False
         res.error = "the agent answered but changed no document in the feature folder"
@@ -406,25 +418,27 @@ def _verify_chunk(cfg: Config, feature: Path, rid: str, ids: list[str], before: 
 
 def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
                        stream: bool = True, dry_run: bool = False,
-                       skip: frozenset[str] = frozenset()) -> StepResult:
+                       skip: frozenset[str] = frozenset(),
+                       budget: float | None = None) -> StepResult:
     """Implement the next `chunk` pending tasks; with `--review-chunks`, then review what they changed."""
     if not getattr(cfg, "review_chunks", False) or dry_run:
-        return _implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run, skip)
+        return _implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run, skip, budget)
     if getattr(harness, "slash_commands", False) and not cfg.egm_path():
         raise SystemExit("--review-chunks needs EGM: run `speckfish init` or set egm_root in .speckfish/config.json")
     base = RK.capture(cfg.root)
-    res = _implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run, skip)
+    res = _implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run, skip, budget)
     if not res.ok or not getattr(res, "sent_ids", None):
         return res
     if base is None:
         res.verdict += "  [review-chunks: not a git repository, nothing to compare]"
         return res
-    return _review_chunk(cfg, feature, rid, harness, res, base, stream)
+    return _review_chunk(cfg, feature, rid, harness, res, base, stream, budget=budget)
 
 
 def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
                        stream: bool = True, dry_run: bool = False,
-                       skip: frozenset[str] = frozenset()) -> StepResult:
+                       skip: frozenset[str] = frozenset(),
+                       budget: float | None = None) -> StepResult:
     """Implement the next `chunk` pending tasks, then make sure the ones that got done are ticked."""
     name = feature.name
     tasks = next_chunk(parse_tasks(feature / "tasks.md"), chunk, frozenset(skip) | D.parked_ids(feature))
@@ -438,7 +452,7 @@ def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int =
     if verify_on:                       # the red measurement: what each check says before the agent starts
         before = _measure(cfg, tasks, "before", V.evidence_dir(cfg.runs_dir, rid, name))
     res = S.do_skill(cfg, "implement", chunk_args(tasks), rid, harness, stream, dry_run,
-                     feature=name, step_name=label)
+                     feature=name, step_name=label, **_budget_kwargs(budget))
     res.sent_ids = [i.upper() for i in ids]        # what THIS call was given: a fallback agent gets its own set
     if dry_run:
         return res
@@ -452,7 +466,8 @@ def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int =
         snap_before = git_snapshot(cfg.root)
         rec = run_step(cfg, harness, unique_label(cfg, rid, f"reconcile-{name}"),
                        S.with_language(reconcile_prompt(feature, left), cfg), cfg.root, rid,
-                       cfg.egm_path(), kind="reconcile", stream=stream)
+                       cfg.egm_path(), kind="reconcile", stream=stream,
+                       budget=_budget_left(budget, res.cost))
         res.reconcile_message = rec.agent_message
         if rec.cost:
             res.cost = float(res.cost or 0) + float(rec.cost)
@@ -521,7 +536,7 @@ def _chunk_number(folder: Path) -> int:
 
 
 def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult, base: RK.Baseline,
-                  stream: bool) -> StepResult:
+                  stream: bool, budget: float | None = None) -> StepResult:
     """Classify what the chunk changed (5.1) and review it as that tier says; the findings go to the ledger.
 
     Tier 0: nothing. Tier 1: one review, and a fix pass with only the findings not seen before, up to the
@@ -568,7 +583,8 @@ def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult
             harness.name, bool(getattr(harness, "slash_commands", False)), diff_path, feature / "spec.md", brief,
             cfg.runs_dir / rid / "artifacts" / label, egm or cfg.root), cfg)
         rev = run_step(cfg, harness, label, prompt, cfg.root, rid, egm, kind="review",
-                       schema=prompts.SCHEMAS["review"], stream=stream)
+                       schema=prompts.SCHEMAS["review"], stream=stream,
+                       budget=_budget_left(budget, spent))
         spent += float(rev.cost or 0)
         if not rev.ok:
             D.add(feature, D.REVIEW_AFTER, f"the review of the chunk {' '.join(ids)} did not run: "
@@ -588,7 +604,8 @@ def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult
         before_fix = RK.capture(cfg.root)
         fix = run_step(cfg, harness, unique_label(cfg, rid, f"fix-{name}-{n}"),
                        S.with_language(prompts.chunk_fix_prompt(tasks, [f["text"] for f in rr["new"]], diff_path), cfg),
-                       cfg.root, rid, egm, kind="fix", stream=stream)
+                       cfg.root, rid, egm, kind="fix", stream=stream,
+                       budget=_budget_left(budget, spent))
         spent += float(fix.cost or 0)
         current = _chunk_changes(before_fix) if before_fix is not None else None
         if not fix.ok or not current:
@@ -637,7 +654,8 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
                        reason=budget.describe())
             return out
         res, switched = run_with_fallback(cfg, fallback, harness, lambda h, skip=frozenset(blocked): do_implement_chunk(
-            cfg, feature, rid, h, chunk, stream, dry_run, skip=skip), sticky)
+            cfg, feature, rid, h, chunk, stream, dry_run, skip=skip,
+            **_budget_kwargs(_step_budget(budget, h))), sticky)
         if switched:
             out["switched"].append(f"implement: {switched}")
         budget.add(res)
@@ -672,26 +690,31 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
 
 def run_kind(cfg: Config, kind: str, feature: Path, rid: str, harness, *, stack: str = "",
              stream: bool = True, dry_run: bool = False, majors: bool = False,
-             chunk: int = CHUNK_DEFAULT, findings: list[str] | None = None) -> StepResult:
+             chunk: int = CHUNK_DEFAULT, findings: list[str] | None = None,
+             budget: float | None = None) -> StepResult:
     """Run one step for one feature with a label that stays unique within the run."""
     name = feature.name
     S.set_active_feature(cfg, feature)
     if kind == "implement":
-        return do_implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run)
+        return do_implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run,
+                                  **_budget_kwargs(budget))
     label = unique_label(cfg, rid, f"{kind}-{name}")
     if kind == "plan":
-        return S.do_plan(cfg, stack, rid, harness, stream, dry_run, feature=name, step_name=label)
+        return S.do_plan(cfg, stack, rid, harness, stream, dry_run, feature=name,
+                         step_name=label, **_budget_kwargs(budget))
     if kind == "review":
         target = feature / "plan.md" if (feature / "plan.md").exists() else feature / "spec.md"
         return S.do_review(cfg, str(target), rid, harness, stream=stream, dry_run=dry_run,
-                           default_file=target.name, step_name=label)
+                           default_file=target.name, step_name=label, **_budget_kwargs(budget))
     if kind == "drift":
         return S.do_drift(cfg, str(feature), rid, harness, stream=stream, dry_run=dry_run,
-                          step_name=label)
+                          step_name=label, **_budget_kwargs(budget))
     if kind == "revise":
         extra = {} if findings is None else {"findings": findings}
-        return do_revise(cfg, feature, rid, harness, majors, stream, dry_run, **extra)
-    return S.do_skill(cfg, kind, "", rid, harness, stream, dry_run, feature=name, step_name=label)
+        return do_revise(cfg, feature, rid, harness, majors, stream, dry_run, **extra,
+                         **_budget_kwargs(budget))
+    return S.do_skill(cfg, kind, "", rid, harness, stream, dry_run, feature=name,
+                      step_name=label, **_budget_kwargs(budget))
 
 
 def run_with_fallback(cfg: Config, fallback: str | None, harness, call,
@@ -749,6 +772,14 @@ class Budget:
     def add(self, res: StepResult) -> None:
         self.add_cost(res.cost, res.cost_unit)
 
+    def remaining_for(self, unit: str | None) -> float | None:
+        """What this harness may still spend, or None when it has no enforceable cap in this unit."""
+        if not self.limit or not unit:
+            return None
+        if self.unit is not None and self.unit != unit:
+            return None
+        return max(0.0, float(self.limit) - self.counted)
+
     @property
     def exhausted(self) -> bool:
         return bool(self.limit) and self.counted >= self.limit
@@ -756,6 +787,11 @@ class Budget:
     def describe(self) -> str:
         unit = f" {self.unit}" if self.unit else ""
         return f"budget of {self.limit:g}{unit} reached ({self.counted:.2f} spent)"
+
+
+def _step_budget(budget: Budget, harness) -> float | None:
+    """The remaining chain cap in the harness's own currency, ready for `run_step`."""
+    return budget.remaining_for(getattr(harness, "budget_unit", None))
 
 
 def _review_blockers(cfg: Config, feature: Path) -> tuple[list[str], str]:
@@ -866,7 +902,7 @@ def advance(cfg: Config, feature: Path, rid: str, harness, *, implement: bool = 
             return out
         res, switched = run_with_fallback(cfg, fallback, harness, lambda h, k=kind, f=send: run_kind(
             cfg, k, feature, rid, h, stack=stack, stream=stream, dry_run=dry_run, majors=majors,
-            chunk=chunk, findings=f), sticky)
+            chunk=chunk, findings=f, budget=_step_budget(budget, h)), sticky)
         if switched:
             out["switched"].append(f"{kind}: {switched}")
         budget.add(res)
@@ -888,7 +924,8 @@ def advance(cfg: Config, feature: Path, rid: str, harness, *, implement: bool = 
             # the code diverged from the design: add the missing work to tasks.md, then implement again
             converges += 1
             conv, switched = run_with_fallback(cfg, fallback, harness, lambda h: run_kind(
-                cfg, "converge", feature, rid, h, stream=stream, dry_run=dry_run), sticky)
+                cfg, "converge", feature, rid, h, stream=stream, dry_run=dry_run,
+                budget=_step_budget(budget, h)), sticky)
             if switched:
                 out["switched"].append(f"converge: {switched}")
             budget.add(conv)
@@ -903,11 +940,11 @@ def advance(cfg: Config, feature: Path, rid: str, harness, *, implement: bool = 
 
 def do_fix_loop(cfg: Config, feature: Path, rid: str, harness, *, max_rounds: int = 2,
                 majors: bool = False, fallback: str | None = None, stream: bool = True,
-                dry_run: bool = False) -> dict:
+                dry_run: bool = False, budget: Budget | None = None) -> dict:
     """Review the feature, fix the blockers, review again; stop when clean or out of rounds."""
     out = advance(cfg, feature, rid, harness, implement=False, analyze=False, drift=False,
                   max_rounds=max_rounds, majors=majors, fallback=fallback, stream=stream,
-                  dry_run=dry_run)
+                  dry_run=dry_run, budget=budget)
     st = feature_state(cfg, feature)
     out["blockers"] = st["blockers"]
     out["clean"] = bool(st["review_current"] and not st["blockers"])
@@ -948,7 +985,9 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
                        error="no feature yet: pass an idea or @brief.md")
             return out
         if _split_wanted(idea, cfg, bool(split)) and split is not False:
-            sp = S.do_specify_split(cfg, idea, rid, h, stream, dry_run, max_features)
+            split_budget = meter.remaining_for(getattr(h, "budget_unit", None))
+            sp = S.do_specify_split(cfg, idea, rid, h, stream, dry_run, max_features,
+                                    **_budget_kwargs(split_budget))
             out["steps"]["specify"] = {"ok": bool(sp.get("ok") or sp.get("dry_run")),
                                        "specs": [s["path"] for s in sp.get("specs", [])],
                                        "error": sp.get("error", "")}
@@ -956,7 +995,9 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
             for step in (sp.get("steps") or {}).values():
                 meter.add_cost(step.get("cost"), step.get("cost_unit"))
         else:
-            res = S.do_specify(cfg, idea, rid, h, stream, dry_run)
+            specify_budget = meter.remaining_for(getattr(h, "budget_unit", None))
+            res = S.do_specify(cfg, idea, rid, h, stream, dry_run,
+                               **_budget_kwargs(specify_budget))
             meter.add(res)
             out["steps"]["specify"] = res.to_dict()
             ok = res.ok
