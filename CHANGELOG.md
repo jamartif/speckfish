@@ -5,6 +5,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **EGM trust is rechecked at every boundary.** Trusted tree hashes are no longer cached across status,
+  require or record calls, so editing, adding or removing a plugin file in the same process revokes the
+  trust immediately; restoring the content restores it.
 - **Copilot is limited to `implement`.** Its CLI always runs with `--allow-all-tools --allow-all-paths`
   and has no per-step profile. `review`, `drift`, `split` and any other non-implement step now reject it
   with exit 3 and suggest Claude or Codex; a fallback to Copilot on a read-only step fails the same way
