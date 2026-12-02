@@ -50,9 +50,14 @@ class Harness:
     def binary(self) -> str | None:
         raise NotImplementedError
 
+    def prefix(self) -> list[str] | None:
+        """Optional launch prefix for CLIs installed through an npm shim."""
+        return None
+
     def doctor(self) -> dict:
         b = self.binary()
-        info = {"harness": self.name, "binary": b, "installed": bool(b), "verified": self.verified}
+        info: dict[str, object] = {"harness": self.name, "binary": b, "installed": bool(b),
+                                   "verified": self.verified}
         if b:
             # `prefix()` knows how to launch npm shims on Windows; a bare path gives WinError 193
             argv = (self.prefix() or [b]) + ["--version"]
