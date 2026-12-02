@@ -3,7 +3,11 @@
 Every release is published with the wheel, the source distribution and `SHA256SUMS.txt` on
 <https://github.com/jamartif/speckfish/releases>.
 
-## Unreleased
+## v0.5.0 — 2026-12-02
+
+Migration: if you use generated Claude slash commands from an older release, run
+`speckfish editors --targets claude` (or `speckfish editors`) to regenerate them. Commands generated before
+0.5.0 keep the broad `Bash(<speckfish>:*)` rule until they are regenerated.
 
 - **The human journal lock is an OS lock and never silently proceeds unlocked.** POSIX `flock` (or Windows
   `msvcrt.locking`) is acquired before the snapshot, held for the full agent step, and released in `finally`.
