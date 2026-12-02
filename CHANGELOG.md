@@ -5,6 +5,10 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Risk treats symlinks and ignored secrets safely.** Paths are normalized and confined to the project;
+  symlink targets are recorded as `symlink -> …` without following them, and sensitive ignored paths such as
+  `.env` are included as tier 2. Their diff is replaced by `<contenido redactado>` plus a SHA-256; ordinary
+  ignored artifacts stay out. A hardlink to an external file remains outside this check.
 - **Copilot is limited to `implement`.** Its CLI always runs with `--allow-all-tools --allow-all-paths`
   and has no per-step profile. `review`, `drift`, `split` and any other non-implement step now reject it
   with exit 3 and suggest Claude or Codex; a fallback to Copilot on a read-only step fails the same way
