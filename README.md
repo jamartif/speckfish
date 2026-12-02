@@ -353,8 +353,8 @@ speckfish runs these itself (no agent), from the project root, and classifies ea
 | `failing` | non-zero exit, timeout or a command that does not exist | no: the box is unticked |
 | `not-run` | the task has no check | not verified |
 
-- `speckfish implement --verify` (also `go --implement --verify`, or `config verify=true`) measures the checks before a chunk and after it, and unticks only the checkbox of a ticked task whose check fails; the loop sends it again and the usual stall detection stops it if nothing advances. The command run after the chunk is the one `tasks.md` had **before** the agent started: a check the agent rewrote or added during the chunk is `check-changed`, which fails. It is opt-in because it runs commands written in `tasks.md`, outside the agent's sandbox: each one is printed before it runs, and `config verify=true` is stored in `~/.speckfish/verify.json`, never in the repository (a `verify` key in a cloned `.speckfish/config.json` is ignored, with a note). `config verify_timeout=<seconds>` (default 300) bounds each command.
-- `speckfish verify [--feature X] [--strict] [--yes]` asks before running anything (it lists the commands); without a terminal it needs `--yes`, or `config verify=true` for the project. It runs the checks of every ticked task and writes `verification.md` and `verify.json` under `.speckfish/runs/<id>/artifacts/verify-<feature>/`, with one log per task, the `[MANUAL]` and `not-run` tasks and a traceability report (spec ids `FR-xxx`, `SC-xxx`, `User Story N` against the ids the tasks cite; it never blocks). It does not edit `tasks.md`. Exit `0` when nothing failed, `1` when a check failed (or was vacuous with `--strict`), `2` without a `tasks.md`.
+- `speckfish implement --verify` (also `go --implement --verify`, or `config verify=true`) measures the checks before a chunk and after it, and unticks only the checkbox of a ticked task whose check fails; the loop sends it again and the usual stall detection stops it if nothing advances. The command run after the chunk is the one `tasks.md` had **before** the agent started: a check the agent rewrote or added during the chunk is `check-changed`, which fails. An agent that edits the check of a task outside the current chunk fails the step before the next measurement. It is opt-in because it runs commands written in `tasks.md`, outside the agent's sandbox: each one is printed before it runs, and `config verify=true` is stored in `~/.speckfish/verify.json`, never in the repository (a `verify` key in a cloned `.speckfish/config.json` is ignored, with a note). The saved consent includes the hash of the ordered check list: a changed or added check asks again, and `--yes` covers only that run. `config verify_timeout=<seconds>` (default 300) bounds each command. Each check gets a minimal environment (`PATH`, `HOME`, locale and Windows basics), plus `config verify_env_allowlist=NAME,PREFIX_*` stored in `~/.speckfish/verify-env.json`; cloud/CI tokens and `SSH_AUTH_SOCK` are not inherited unless named there. Output is capped at 200 KB and the command shown has terminal control sequences stripped; the evidence log keeps the original.
+- `speckfish verify [--feature X] [--strict] [--yes]` asks before running anything (it lists the commands and the effective environment variable names); without a terminal it needs `--yes`, or `config verify=true` for the project. `--yes` skips the question for that run and does **not** update the accepted hash; it is **not** a sandbox. It runs the checks of every ticked task and writes `verification.md` and `verify.json` under `.speckfish/runs/<id>/artifacts/verify-<feature>/`, with one log per task, the `[MANUAL]` and `not-run` tasks and a traceability report (spec ids `FR-xxx`, `SC-xxx`, `User Story N` against the ids the tasks cite; it never blocks). It does not edit `tasks.md`. Exit `0` when nothing failed, `1` when a check failed (or was vacuous with `--strict`), `2` without a `tasks.md`.
 
 ### Risk, decided by the change
 
@@ -433,7 +433,7 @@ speckfish pipeline "idea" --stack "..." --with-tasks --with-analyze --gate
 # housekeeping
 speckfish --version
 speckfish config                         # show project defaults
-speckfish config harness=copilot         # store them in .speckfish/config.json
+speckfish config harness=copilot         # store your choice in ~/.speckfish, not the repo
 speckfish runs                           # steps, cost and duration per run
 speckfish show                           # per-step table + run total
 speckfish runs --clean --keep 5          # prune old runs
@@ -941,14 +941,15 @@ For the review, prefer Claude Code (or Codex where the EGM review is verified). 
 
 `speckfish init --integration all` only writes **Spec Kit skills** for every agent. It does not
 decide who runs the steps. The executor is picked independently, from `--harness`, `SPECKFISH_HARNESS`
-or `.speckfish/config.json`, and defaults to `auto` = the first agent CLI found installed, in this
-order: **claude → copilot → codex**. Copilot comes after Claude but is only accepted by `implement`;
-`review`, `drift`, `split` and other read-only steps reject it with exit 3, so choose Claude or Codex
-explicitly for those steps when Copilot is the only installed CLI.
+or your saved choice in `~/.speckfish/harness.json`, and defaults to `auto` = the first agent CLI found
+installed, in this order: **claude → copilot → codex**. A `harness` in `.speckfish/config.json` is ignored:
+a repository cannot choose which agent runs on your machine. Copilot comes after Claude but is only
+accepted by `implement`; `review`, `drift`, `split` and other read-only steps reject it with exit 3, so
+choose Claude or Codex explicitly for those steps when Copilot is the only installed CLI.
 
 | Question | How it is decided |
 |---|---|
-| Which agent runs `specify`/`plan`/`review` | `--harness claude\|copilot\|codex` (also accepted after the subcommand), `SPECKFISH_HARNESS`, or `harness` in `.speckfish/config.json`; default `auto`. For read-only steps use Claude or Codex: Copilot is rejected with exit 3 |
+| Which agent runs `specify`/`plan`/`review` | `--harness claude\|copilot\|codex` (also accepted after the subcommand), `SPECKFISH_HARNESS`, or your choice in `~/.speckfish/harness.json`; default `auto`. A repository's `harness` is ignored. For read-only steps use Claude or Codex: Copilot is rejected with exit 3 |
 | Which model | you do not choose one by default: the agent CLI uses its own default/pinned model. Force it with `--model <name>` (forwarded to `claude --model`, `copilot --model`, `codex --model`) |
 | What actually ran | every step records `harness` and `model` in `state.json` and `<step>.result.json`; the summary line prints `model: …` |
 
@@ -969,9 +970,11 @@ speckfish review --model claude-opus-4                 # pin the model for one s
 Mixing is fine: skills installed for all three, execution with whichever agent you point at.
 
 In the console, `/harness` and `/model` are pickers (arrows with the `[tui]` extra), and `--save` keeps the choice in
-`.speckfish/config.json`; outside it, `speckfish config harness=claude` and `speckfish config model=opus` do the
-same. `config fallback=copilot` sets a second agent that takes over when the first one runs out of quota or
-credentials (`--fallback` for one run).
+`~/.speckfish/harness.json` (for the model, `.speckfish/config.json`); outside it, `speckfish config
+harness=claude` and `speckfish config model=opus` do the same. `config fallback=copilot` sets a second agent
+that takes over when the first one runs out of quota or credentials, stored in `~/.speckfish/fallback.json`
+(`--fallback` for one run). A `harness`, `fallback` or `permissions` in a cloned `.speckfish/config.json` is
+ignored with a note.
 
 **Codex needs your consent.** It runs with its sandbox and approvals off, so speckfish refuses it until you say so:
 `speckfish config unsafe=true`, `--unsafe` for one run, or `SPECKFISH_UNSAFE=1`. The console asks when you choose it.
@@ -1020,18 +1023,19 @@ $ speckfish review --interactive
 
 | Key | Default | What it does |
 |---|---|---|
-| `harness` | `auto` | which agent CLI runs the steps: `claude`, `copilot`, `codex` or `auto` (the first installed) |
-| `fallback` | — | second agent for a step that stops on quota or credentials |
+| `harness` | `auto` | which agent CLI runs the steps: `claude`, `copilot`, `codex` or `auto` (the first installed). Stored in `~/.speckfish/harness.json`, not the repo |
+| `fallback` | — | second agent for a step that stops on quota or credentials. Stored in `~/.speckfish/fallback.json`, not the repo |
 | `model` | — | forwarded to the agent CLI; empty = the CLI's own choice |
 | `language` | `en` | language of the generated documents |
 | `profile` | `speckit` | review criteria profile |
-| `permissions` | `scoped` | `scoped`: read-only steps (`review`, `drift`, the `--split` inventory) get no shell; `open`: every step gets every tool |
+| `permissions` | `scoped` | `scoped`: read-only steps (`review`, `drift`, the `--split` inventory) get no shell; `open`: every step gets every tool. Stored in `~/.speckfish/permissions.json`; a repo value is ignored |
 | `unsafe` | `false` | accept an agent that runs with no sandbox (codex). Saved for this project in `~/.speckfish/unsafe.json`, not in the repo: an `unsafe` inside `.speckfish/config.json` is ignored |
 | `env_allowlist` | — | `NAME,PREFIX_*`: the only variables the agent inherits (plus what it needs to start and its provider's) |
 | `keep_runs` | `50` | old run folders deleted after each command (`0` = never); a run `status` or `report` still needs is kept |
 | `fullscreen` | `true` | the console takes the whole terminal |
-| `verify` | `false` | `implement` runs each task's `check:` and unticks the tasks whose check fails (same as `--verify`). Stored in `~/.speckfish/verify.json` for this project, not in the repository |
+| `verify` | `false` | `implement` runs each task's `check:` and unticks the tasks whose check fails (same as `--verify`). Stored in `~/.speckfish/verify.json` for this project, not in the repository; the saved hash covers the exact ordered check list |
 | `verify_timeout` | `300` | seconds a `check:` command may run before it counts as failing |
+| `verify_env_allowlist` | — | `NAME,PREFIX_*`: extra variables a `check:` may inherit. Stored in `~/.speckfish/verify-env.json` for this project, not in the repository; a repo value is ignored |
 | `risk_paths` | — | comma list of extra path patterns (`src/legacy/*,ledger/`) that make a change risk tier 2; it can only raise a tier |
 | `egm_root` · `specify` · `timeout.<step>` | | where EGM is, how to run Spec Kit, per-step timeouts in seconds |
 
@@ -1040,6 +1044,7 @@ $ speckfish review --interactive
 | `SPECKFISH_HARNESS` · `SPECKFISH_EGM_ROOT` | override `harness` / `egm_root` |
 | `SPECKFISH_UNSAFE=1` | accept an agent with no sandbox (for a disposable CI container) |
 | `SPECKFISH_ENV_ALLOWLIST` | same as `env_allowlist` |
+| `SPECKFISH_VERIFY_ENV_ALLOWLIST` | same as `verify_env_allowlist`, for `check:` commands |
 | `SPECKFISH_TRUST_ALL=1` | skip the EGM trust check (disposable CI container only) |
 | `SPECKFISH_HOME` | where `trusted.json` lives (default `~/.speckfish`) |
 | `SPECKFISH_VERBOSE=1` · `SPECKFISH_FULLSCREEN=0` · `NO_COLOR` | keep every action / no full screen / no colour |
@@ -1074,7 +1079,7 @@ and what reaches them. The short version (full model and CI advice in [SECURITY.
 
 - **Read-only steps have no shell.** `review`, `drift` and the `--split` inventory run Claude with `Bash` and
   `PowerShell` denied. Spec Kit steps and `implement` keep a shell: they need it. `config permissions=open`
-  turns the scoping off.
+  turns the scoping off for you (stored in `~/.speckfish/permissions.json`); a repository's value is ignored.
 - **Codex is opt-in** (`config unsafe=true`): it runs with no sandbox.
 - **EGM is pinned and trusted by hash.** `init` installs a verified version and trusts it; an EGM that comes
   with a repository is not loaded until you run `speckfish trust`.

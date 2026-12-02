@@ -392,19 +392,19 @@ def _unticked(feature: Path, ids: list[str]) -> list[dict]:
     return [t for t in parse_tasks(feature / "tasks.md") if t["id"] in ids and not t["done"]]
 
 
-def _measure(cfg: Config, tasks: list[dict], phase: str, folder) -> dict:
+def _measure(cfg: Config, tasks: list[dict], phase: str, folder, env: dict | None = None) -> dict:
     """Run the `check:` of each task and keep its log (`<task>.<phase>.log`). {task id: CheckResult}."""
     out = {}
     for t in tasks:
         if t.get("check"):
             print(f"verify ({phase}) {t['id']}", file=sys.stderr, flush=True)
-            out[t["id"]] = V.run_check(t["check"], cfg.root, cfg.verify_timeout)
+            out[t["id"]] = V.run_check(t["check"], cfg.root, cfg.verify_timeout, env=env)
             V.write_log(folder, t["id"], phase, out[t["id"]])
     return out
 
 
 def _verify_chunk(cfg: Config, feature: Path, rid: str, ids: list[str], before: dict,
-                  checks: dict[str, str | None]) -> tuple[list[str], str]:
+                  checks: dict[str, str | None], env: dict | None = None) -> tuple[list[str], str]:
     """After a chunk: run the checks of its ticked tasks, untick the ones that fail. (unticked ids, note).
 
     `checks` is each task's `check:` as it was BEFORE the agent ran. The command run now is that one, never
@@ -428,7 +428,7 @@ def _verify_chunk(cfg: Config, feature: Path, rid: str, ids: list[str], before: 
                   file=sys.stderr, flush=True)
             V.record_entry(folder, feature.name, {**t, "check": original}, state, before.get(t["id"]), None)
         else:
-            after = _measure(cfg, [t], "after", folder).get(t["id"])
+            after = _measure(cfg, [t], "after", folder, env=env).get(t["id"])
             state = V.classify(original, before.get(t["id"]), after)
             V.record_entry(folder, feature.name, t, state, before.get(t["id"]), after)
         if not V.counts_as_done(state, strict):
@@ -475,7 +475,8 @@ def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int =
                        budget: float | None = None) -> StepResult:
     """Implement the next `chunk` pending tasks, then make sure the ones that got done are ticked."""
     name = feature.name
-    tasks = next_chunk(parse_tasks(feature / "tasks.md"), chunk, frozenset(skip) | D.parked_ids(feature))
+    all_tasks = parse_tasks(feature / "tasks.md")
+    tasks = next_chunk(all_tasks, chunk, frozenset(skip) | D.parked_ids(feature))
     label = unique_label(cfg, rid, f"implement-{name}")
     if _budget_exhausted(budget):
         return _budget_stop(label, "implement", "the chunk")
@@ -484,15 +485,38 @@ def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int =
                           verdict="no pending task")
     ids = [t["id"] for t in tasks]
     verify_on = bool(getattr(cfg, "verify", False)) and not dry_run
+    if verify_on:
+        # `implement` always needs --yes for its own writes. In a terminal, still ask for a changed check list;
+        # in CI/non-interactive, --yes is the one-run consent and must not update the persistent hash.
+        one_run = bool(getattr(cfg, "verify_yes", False)) and not (sys.stdin.isatty() and sys.stderr.isatty())
+        consented, why = V.ensure_consent(cfg, all_tasks, yes=one_run)
+        if not consented:
+            return StepResult(step=label, kind="implement", ok=False, exit_code=3, duration_s=0.0,
+                              error=why, error_kind="verify")
     before: dict = {}
+    check_env = V.verify_env(cfg.verify_env_allowlist) if verify_on else None
+    all_checks = {t["id"]: t.get("check") for t in all_tasks}
     checks = {t["id"]: t.get("check") for t in tasks}      # frozen now: the agent may edit tasks.md
     if verify_on:                       # the red measurement: what each check says before the agent starts
-        before = _measure(cfg, tasks, "before", V.evidence_dir(cfg.runs_dir, rid, name))
+        before = _measure(cfg, tasks, "before", V.evidence_dir(cfg.runs_dir, rid, name), env=check_env)
     res = S.do_skill(cfg, "implement", chunk_args(tasks), rid, harness, stream, dry_run,
                      feature=name, step_name=label, **_budget_kwargs(budget))
     res.sent_ids = [i.upper() for i in ids]        # what THIS call was given: a fallback agent gets its own set
     if dry_run:
         return res
+    if verify_on:
+        after_all = {t["id"]: t.get("check") for t in parse_tasks(feature / "tasks.md")}
+        outside = [i for i, c in all_checks.items()
+                   if not i.startswith("~") and i not in ids and after_all.get(i) != c]
+        outside += [i for i, c in after_all.items()
+                    if not i.startswith("~") and i not in all_checks and i not in ids and c]
+        if outside:
+            res.ok = False
+            res.error_kind = "verify"
+            res.error = ("verify: the agent changed the check: of task(s) outside this chunk: "
+                         + ", ".join(dict.fromkeys(outside)))
+            res.verdict = res.error
+            return res
     left = _unticked(feature, ids)
     stuck_on_ticks = (res.error or "").startswith("implement finished without ticking")
     recovered, reconciled_ids = False, []
@@ -528,7 +552,7 @@ def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int =
     unticked_by_verify: list[str] = []
     verify_note = ""
     if verify_on:
-        unticked_by_verify, verify_note = _verify_chunk(cfg, feature, rid, ids, before, checks)
+        unticked_by_verify, verify_note = _verify_chunk(cfg, feature, rid, ids, before, checks, env=check_env)
         left = _unticked(feature, ids)
     ticked = len(ids) - len(left)
     res.tasks_done, res.tasks_total = count_tasks(feature / "tasks.md")

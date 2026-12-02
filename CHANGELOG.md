@@ -10,6 +10,21 @@ Every release is published with the wheel, the source distribution and `SHA256SU
   with exit 3 and suggest Claude or Codex; a fallback to Copilot on a read-only step fails the same way
   instead of silently gaining every tool. Step metadata records the effective harness and
   `permission_source` (`user`, `repo` or `auto`).
+- **`verify` consent is bound to the exact `check:` list.** `config verify=true` records a hash of the
+  ordered commands; if `tasks.md` changes or gains a check, `speckfish verify` and `implement --verify`
+  list it and ask again. `--yes` accepts only that execution and does not move the saved hash. A check
+  edited outside the current implement chunk fails the step before its measurement.
+- **`verify` checks no longer inherit the whole environment.** Every `check:` gets only the system basics
+  (`PATH`, `HOME`, locale and Windows variables) plus explicit names from `verify_env_allowlist`; cloud/CI
+  credentials and `SSH_AUTH_SOCK` stay out by default. The allowlist is stored per project in
+  `~/.speckfish/verify-env.json`, never in the clone. Output is drained in a thread and capped at 200 KB,
+  the command shown is stripped of ANSI/OSC and control characters, and `--yes` is documented as a prompt
+  bypass, not a sandbox. The evidence log keeps the original command and text.
+- **A cloned repository cannot choose its agent, fallback or permissions.** `harness`, `fallback` and
+  `permissions` in `.speckfish/config.json` are ignored with a visible note. Choose them with `--harness`,
+  `--fallback`, `--permissions`, or `speckfish config`, which stores them per project in
+  `~/.speckfish/{harness,fallback,permissions}.json`; `Config.save()` never writes them into the repository.
+  `--fallback copilot` warns that Copilot runs with all tools and paths.
 - **`--budget` now caps the agent call in progress.** The remaining chain budget is passed through every
   `do_*` step (including reconcile and chunk review/fix) as the next step's cap: Claude gets
   `--max-budget-usd` and Copilot `--max-ai-credits`. The remainder is only used in the budget's unit, so a

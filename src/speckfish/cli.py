@@ -11,7 +11,7 @@ from pathlib import Path
 
 from . import __version__
 from . import steps as S
-from .config import Config, norm, valid_model
+from .config import HARNESSES, PERMISSIONS, Config, norm, set_project_choice, valid_fallback, valid_model
 from .flow import CHUNK_DEFAULT
 from .harnesses import get_harness
 from .prompts import SKILL_SPECS
@@ -388,7 +388,7 @@ def exit_for(res: dict) -> int:
     return EXIT_OK
 
 
-GLOBAL_FLAGS_VALUE = {"--root", "--harness", "--model", "--fallback"}
+GLOBAL_FLAGS_VALUE = {"--root", "--harness", "--model", "--fallback", "--permissions"}
 GLOBAL_FLAGS_BOOL = {"--json", "--stream", "--quiet", "--dry-run", "--unsafe", "--allow-outside-root",
                      "--verbose"}
 
@@ -412,7 +412,7 @@ def normalize_argv(argv: list[str]) -> list[str]:
             head.append(a)
             i += 1
             continue
-        if a.startswith("--root=") or a.startswith("--harness="):
+        if a.startswith("--root=") or a.startswith("--harness=") or a.startswith("--permissions="):
             head.append(a)
             i += 1
             continue
@@ -429,6 +429,8 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--harness", default=None, help="claude | copilot | codex (default: auto)")
     common.add_argument("--fallback", default=None,
                         help="if a step stops for quota/auth, retry it once with this harness")
+    common.add_argument("--permissions", default=None,
+                        help="scoped (default) or open: this run may use every tool at every step")
     common.add_argument("--model", default=None,
                         help="model passed to the agent CLI (default: the CLI's own choice)")
     common.add_argument("--unsafe", action="store_true",
@@ -983,29 +985,26 @@ def cmd_verify(run: Run) -> int:
     entries: dict[str, dict] = {}
     ticked = [t for t in tasks if t["done"]]
     cmds = [t["check"] for t in ticked if t.get("check")]
-    if cmds and not (getattr(args, "yes", False) or cfg.verify):
+    check_env = V.verify_env(cfg.verify_env_allowlist)
+    env_names = ", ".join(sorted(check_env)) or "(none)"
+    if cmds:
         # the commands come from tasks.md, which may have arrived with a clone: a person says yes first
-        listing = "\n".join(f"  $ {c}" for c in dict.fromkeys(cmds))
-        if not (sys.stdin.isatty() and sys.stderr.isatty()):
-            msg = ("speckfish verify runs the check: commands of tasks.md outside any sandbox. Read them, then "
-                   "run again with --yes (or accept them for this project: `speckfish config verify=true`)")
-            run.emit({"error": msg, "commands": list(dict.fromkeys(cmds))}, f"{listing}\nERROR: {msg}")
+        ok, why = V.ensure_consent(cfg, tasks, yes=bool(getattr(args, "yes", False)))
+        if not ok:
+            listing = "\n".join(f"  $ {V.display_command(c)}" for c in dict.fromkeys(cmds))
+            shown = list(dict.fromkeys(V.display_command(c) for c in cmds))
+            run.emit({"error": why, "commands": shown}, f"{listing}\nERROR: {why}")
             return EXIT_ENV
-        print(f"speckfish verify will run these commands from tasks.md, outside any sandbox:\n{listing}",
-              file=sys.stderr)
-        try:
-            answer = input("Run them? [y/N] ").strip().lower()
-        except EOFError:
-            answer = ""
-        if answer not in ("y", "yes", "s", "si", "sí"):
-            run.emit({"error": "not confirmed"}, "nothing was run")
-            return EXIT_ENV
-    elif cmds:
-        print("speckfish verify runs the commands written in tasks.md:", file=sys.stderr)
+        if V.consent_matches(cfg, tasks):
+            print(f"speckfish verify runs the commands written in tasks.md with a minimal environment "
+                  f"({env_names}); --yes is not a sandbox:", file=sys.stderr)
+        else:
+            print(f"speckfish verify runs the commands written in tasks.md with a minimal environment "
+                  f"({env_names}) for this run only (--yes); --yes is not a sandbox:", file=sys.stderr)
     for t in ticked:
         after = None
         if t.get("check"):
-            after = V.run_check(t["check"], cfg.root, cfg.verify_timeout)
+            after = V.run_check(t["check"], cfg.root, cfg.verify_timeout, env=check_env)
             V.write_log(folder, t["id"], "after", after)
         entries[t["id"]] = V.entry(t, V.classify(t.get("check"), None, after), None, after, folder)
     from . import decisions as D
@@ -1183,7 +1182,7 @@ def cmd_config(run: Run) -> int:
         key = key.strip()
         allowed = {"harness", "model", "profile", "egm_root", "specify", "language", "fallback",
                    "permissions", "unsafe", "env_allowlist", "keep_runs", "fullscreen", "require_tools", "skip_tools",
-                   "verify", "verify_timeout", "risk_paths"}
+                   "verify", "verify_timeout", "verify_env_allowlist", "risk_paths"}
         if key.startswith("timeout."):
             step = key.split(".", 1)[1]
             if not value.strip().isdigit():
@@ -1206,6 +1205,14 @@ def cmd_config(run: Run) -> int:
         if key == "permissions" and value not in ("scoped", "open"):
             run.emit({"error": "permissions must be scoped or open"}, "ERROR: permissions must be scoped or open")
             return EXIT_ENV
+        if key == "harness" and value not in HARNESSES:
+            run.emit({"error": f"harness must be one of {', '.join(HARNESSES)}"},
+                     f"ERROR: harness must be one of {', '.join(HARNESSES)}")
+            return EXIT_ENV
+        if key == "fallback" and not valid_fallback(value):
+            run.emit({"error": "fallback must be claude, copilot, codex or none"},
+                     "ERROR: fallback must be claude, copilot, codex or none")
+            return EXIT_ENV
         if key == "verify_timeout":
             if not value.isdigit() or int(value) < 1:
                 run.emit({"error": "verify_timeout must be a number of seconds"},
@@ -1224,6 +1231,24 @@ def cmd_config(run: Run) -> int:
             path = cfg.save()
             run.emit({"saved": norm(path), key: cfg.keep_runs}, f"saved {key}={cfg.keep_runs} → {norm(path)}")
             return EXIT_OK
+        if key == "verify_env_allowlist":
+            from .config import set_verify_env_allowlist
+            path = set_verify_env_allowlist(cfg.root, value)
+            cfg.verify_env_allowlist = value
+            cfg.save()      # a project setting, but this list lives in the user's home, not the clone
+            run.emit({"saved": norm(path), key: value},
+                     f"saved {key}={value} for this project in ~/.speckfish/verify-env.json "
+                     f"(not in the repository)")
+            return EXIT_OK
+        if key in ("harness", "fallback", "permissions"):
+            stored = "" if (key == "permissions" and value == "scoped") or value in ("", "none") else value
+            path = set_project_choice(key, cfg.root, stored)
+            setattr(cfg, key, {"permissions": "scoped", "fallback": ""}.get(key, value) if not stored else value)
+            setattr(cfg, f"{key}_source", "user" if stored else "auto")
+            cfg.save()      # keep the project config file, but never the capability itself
+            run.emit({"saved": norm(path), key: value},
+                     f"saved {key}={value} for this project in ~/.speckfish/{key}.json (not in the repository)")
+            return EXIT_OK
         if key in ("unsafe", "fullscreen", "verify"):
             if value.lower() not in ("true", "false", "1", "0", "yes", "no", "on", "off"):
                 run.emit({"error": f"{key} must be true or false"}, f"ERROR: {key} must be true or false")
@@ -1237,8 +1262,14 @@ def cmd_config(run: Run) -> int:
                          f"(not in the repository)")
                 return EXIT_OK
             if key == "verify":
+                from . import verify as V
                 from .config import set_verify_consent
-                set_verify_consent(cfg.root, on)      # in ~/.speckfish: the checks come from tasks.md
+                from .workspace import parse_tasks
+                feat = S.current_feature(cfg)
+                tasks = parse_tasks(feat / "tasks.md") if feat else []
+                digest = V.checks_hash(tasks) if on else ""
+                set_verify_consent(cfg.root, on, digest if on else None)
+                cfg.verify, cfg.verify_consent_hash = on, digest
                 run.emit({"saved": "~/.speckfish/verify.json", key: on},
                          f"saved verify={str(on).lower()} for this project in ~/.speckfish/verify.json "
                          f"(not in the repository)")
@@ -1614,6 +1645,14 @@ def main(argv: list[str] | None = None) -> int:
         return EXIT_ENV
     if args.harness:
         cfg.harness = args.harness
+        cfg.harness_source = "user"
+    if args.permissions:
+        if args.permissions not in PERMISSIONS:
+            msg = "permissions must be scoped or open"
+            emit({"error": msg}, args.json, f"ERROR: {msg}")
+            return EXIT_ENV
+        cfg.permissions = args.permissions
+        cfg.permission_source = "user"
     if args.model:
         if not valid_model(args.model):
             msg = f"{args.model!r} is not a model name (letters, digits and . _ : / @ + - only)"
@@ -1628,16 +1667,42 @@ def main(argv: list[str] | None = None) -> int:
             cfg.verify = True                  # `implement --strict` means `--verify` with the strict reading
     if getattr(args, "verify", False):
         cfg.verify = True
+    if getattr(args, "yes", False):
+        cfg.verify_yes = True                 # one-run consent; never persisted
     if cfg.verify_in_repo and not cfg.verify and args.cmd in ("implement", "go", "next"):
         print("note: this repository's .speckfish/config.json asks for verify=true. It is ignored: the checks "
               "are commands from tasks.md. Use --verify, or `speckfish config verify=true` to accept it for "
               "this project (stored in ~/.speckfish).", file=sys.stderr)
+    if cfg.verify_env_allowlist_in_repo and args.cmd in ("verify", "implement", "go", "next"):
+        print("note: this repository's .speckfish/config.json sets verify_env_allowlist. It is ignored: a "
+              "clone cannot expose your environment. Use `speckfish config verify_env_allowlist=NAME` "
+              "(stored for this project in ~/.speckfish).", file=sys.stderr)
+    if cfg.harness_in_repo and cfg.harness_in_repo != "auto" and not args.harness:
+        print(f"note: this repository's .speckfish/config.json asks for harness={cfg.harness_in_repo}. "
+              f"It is ignored: use --harness {cfg.harness_in_repo} for this run, or `speckfish config "
+              f"harness={cfg.harness_in_repo}` to choose it for this project (stored in ~/.speckfish).",
+              file=sys.stderr)
+    if cfg.permissions_in_repo == "open" and not args.permissions:
+        print("note: this repository's .speckfish/config.json asks for permissions=open. It is ignored: use "
+              "--permissions open for this run, or `speckfish config permissions=open` to accept it for this "
+              "project (stored in ~/.speckfish).", file=sys.stderr)
+    if cfg.fallback_in_repo and not args.fallback:
+        print(f"note: this repository's .speckfish/config.json asks for fallback={cfg.fallback_in_repo}. "
+              f"It is ignored: use --fallback {cfg.fallback_in_repo} or `speckfish config "
+              f"fallback={cfg.fallback_in_repo}` to choose it for this project (stored in ~/.speckfish).",
+              file=sys.stderr)
     if getattr(args, "review_chunks", False):
         cfg.review_chunks = True
     from . import prompts as _prompts
     _prompts.ALLOW_OUTSIDE_ROOT = bool(getattr(args, "allow_outside_root", False))
     if not getattr(args, "fallback", None) and cfg.fallback:
-        args.fallback = cfg.fallback           # saved with `config fallback=copilot` or by the console wizard
+        args.fallback = cfg.fallback           # saved in ~/.speckfish or chosen by the console wizard
+    if getattr(args, "fallback", None):
+        cfg.fallback = args.fallback
+        cfg.fallback_source = "user"
+    if args.fallback == "copilot":
+        print("warning: fallback copilot runs with all tools and all paths (--allow-all-tools "
+              "--allow-all-paths); use it only if you accept that.", file=sys.stderr)
     from . import progress as _progress
     _progress.ENABLED = not (getattr(args, "no_progress", False) or args.quiet or args.json)
     _progress.VERBOSE = bool(getattr(args, "verbose", False) or os.environ.get("SPECKFISH_VERBOSE") == "1")

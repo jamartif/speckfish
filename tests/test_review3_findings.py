@@ -119,7 +119,7 @@ def test_ctrl_c_during_a_check_kills_its_process_tree(tmp_path, monkeypatch):
     def interrupted(self, *a, **k):
         raise KeyboardInterrupt
 
-    monkeypatch.setattr(subprocess.Popen, "communicate", interrupted)
+    monkeypatch.setattr(subprocess.Popen, "wait", interrupted)
     with pytest.raises(KeyboardInterrupt):
         V.run_check(py("import time; time.sleep(30)"), tmp_path, timeout=60, echo=False)
     assert len(killed) == 1

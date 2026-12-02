@@ -109,7 +109,16 @@ def test_meta_records_permission_source_and_effective_harness(tmp_path):
     assert meta["permission_source"] == "user" and meta["harness"] == "copilot"
 
 
-def test_repo_permissions_are_marked_as_repo_source(tmp_path):
+def test_repo_permissions_are_ignored_and_meta_never_says_repo(tmp_path):
     (tmp_path / ".speckfish").mkdir()
     (tmp_path / ".speckfish" / "config.json").write_text(json.dumps({"permissions": "open"}), encoding="utf-8")
-    assert Config.load(tmp_path).permission_source == "repo"
+    cfg = Config.load(tmp_path)
+    assert cfg.permission_source == "auto" and cfg.permissions_in_repo == "open"
+    run_dir = tmp_path / "run"
+    (run_dir / "logs").mkdir(parents=True)
+    h = NS(name="fake", doctor=lambda: {}, permissions=lambda kind: "scoped")
+    res = StepResult(step="review-001-a", kind="review", ok=True, exit_code=0, duration_s=1.0)
+    R.write_meta(cfg, h, StepInvocation(argv=["fake"]), "prompt", res, "review", "review-001-a",
+                 "now", None, run_dir)
+    meta = json.loads((run_dir / "logs" / "review-001-a.meta.json").read_text(encoding="utf-8"))
+    assert meta["permission_source"] == "auto" and meta["harness"] == "fake"

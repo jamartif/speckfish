@@ -13,15 +13,20 @@ States:
 """
 from __future__ import annotations
 
+import contextlib
+import hashlib
+import json
 import os
 import re
 import subprocess
 import sys
+import threading
 import time
 from dataclasses import dataclass
 from pathlib import Path
 
 from . import proctree
+from .config import set_verify_consent, verify_env
 from .store import write_json_atomic, write_text_atomic
 
 PROVEN, PASSING, VACUOUS, FAILING, NOT_RUN = "proven", "passing", "vacuous", "failing", "not-run"
@@ -30,6 +35,57 @@ CHECK_CHANGED = "check-changed"
 COUNTS_AS_DONE = (PROVEN, PASSING, VACUOUS)       # vacuous counts, with a warning (a failure under --strict)
 DEFAULT_TIMEOUT = 300
 _MAX_OUTPUT = 200_000
+
+
+def checks_hash(tasks: list[dict]) -> str:
+    """A stable hash of the exact, ordered `check:` strings in tasks.md."""
+    checks = [t.get("check") for t in tasks if t.get("check")]
+    raw = json.dumps(checks, ensure_ascii=False, separators=(",", ":"))
+    return hashlib.sha256(raw.encode("utf-8")).hexdigest()
+
+
+def consent_matches(cfg, tasks: list[dict]) -> bool:
+    """True when the person's saved consent covers exactly this list.
+
+    `None` is the in-memory/test form (`Config(root=..., verify=True)`): there is no persisted list to compare.
+    A loaded legacy record has an empty hash and therefore asks once before it is upgraded.
+    """
+    if not getattr(cfg, "verify", False):
+        return False
+    saved = getattr(cfg, "verify_consent_hash", None)
+    return saved is None or saved == checks_hash(tasks)
+
+
+def remember_consent(cfg, tasks: list[dict]) -> None:
+    digest = checks_hash(tasks)
+    set_verify_consent(cfg.root, True, digest)
+    cfg.verify = True
+    cfg.verify_consent_hash = digest
+
+
+def ensure_consent(cfg, tasks: list[dict], yes: bool = False) -> tuple[bool, str]:
+    """Ask for the exact check list when needed; `yes` accepts it for this run only."""
+    if not any(t.get("check") for t in tasks) or consent_matches(cfg, tasks):
+        return True, ""
+    if yes:
+        return True, ""
+    cmds = [t["check"] for t in tasks if t.get("check")]
+    listing = "\n".join(f"  $ {display_command(c)}" for c in dict.fromkeys(cmds))
+    msg = ("speckfish runs the check: commands of tasks.md outside any sandbox. Read them, then run again "
+           "with --yes (or accept them for this project: `speckfish config verify=true`)")
+    if not (sys.stdin.isatty() and sys.stderr.isatty()):
+        return False, msg
+    env_names = ", ".join(sorted(verify_env(getattr(cfg, "verify_env_allowlist", "")))) or "(none)"
+    print(f"speckfish will run these commands from tasks.md, outside any sandbox:\n{listing}\n"
+          f"environment: {env_names} (names only). --yes is not a sandbox.", file=sys.stderr)
+    try:
+        answer = input("Run them? [y/N] ").strip().lower()
+    except EOFError:
+        answer = ""
+    if answer not in ("y", "yes", "s", "si", "sí"):
+        return False, "not confirmed"
+    remember_consent(cfg, tasks)
+    return True, ""
 
 
 @dataclass
@@ -55,16 +111,66 @@ def _clip(text: str) -> str:
     return text if len(text) <= _MAX_OUTPUT else text[:_MAX_OUTPUT] + "\n[output truncated]\n"
 
 
-def run_check(cmd: str, cwd: Path | str, timeout: float = DEFAULT_TIMEOUT, echo: bool = True) -> CheckResult:
+_ANSI_CSI = re.compile(r"\x1b\[[0-?]*[ -/]*[@-~]")
+_ANSI_OSC = re.compile(r"\x1b\][^\x07\x1b]*(?:\x07|\x1b\\)")
+_ANSI_ESC = re.compile(r"\x1b[@-_]?")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]")
+
+
+def display_command(cmd: str) -> str:
+    """The command as it may be printed: no ANSI/OSC or control characters from tasks.md.
+
+    The original stays in `CheckResult.cmd` and in the evidence log; only the terminal copy is cleaned.
+    """
+    text = _ANSI_OSC.sub("", cmd)
+    text = _ANSI_CSI.sub("", text)
+    text = _ANSI_ESC.sub("", text)
+    return _CONTROL.sub(" ", text).strip()
+
+
+class _BoundedOutput:
+    """Accumulate at most the cap while the reader keeps draining the pipe (the child must not block)."""
+
+    def __init__(self, limit: int):
+        self.limit = limit
+        self.data = bytearray()
+        self.truncated = False
+        self.lock = threading.Lock()
+
+    def feed(self, chunk: bytes) -> None:
+        with self.lock:
+            room = self.limit - len(self.data)
+            if room > 0:
+                self.data.extend(chunk[:room])
+            if len(chunk) > room:
+                self.truncated = True
+
+    def text(self) -> str:
+        with self.lock:
+            text = bytes(self.data).decode("utf-8", errors="replace")
+            return text + ("\n[output truncated]\n" if self.truncated else "")
+
+
+def _drain(stream, sink: _BoundedOutput) -> None:
+    read = getattr(stream, "read1", stream.read)
+    try:
+        while chunk := read(8192):
+            sink.feed(chunk)
+    except (OSError, ValueError):
+        pass
+
+
+def run_check(cmd: str, cwd: Path | str, timeout: float = DEFAULT_TIMEOUT, echo: bool = True,
+              env: dict | None = None) -> CheckResult:
     """Run `cmd` through the shell in `cwd`, capturing stdout and stderr together.
 
     The command is printed first (it comes from tasks.md, so the person must be able to see what runs).
     """
     if echo:
-        print(f"  $ {cmd}", file=sys.stderr, flush=True)
+        print(f"  $ {display_command(cmd)}", file=sys.stderr, flush=True)
     t0 = time.monotonic()
     kwargs: dict = {"stdout": subprocess.PIPE, "stderr": subprocess.STDOUT, "stdin": subprocess.DEVNULL,
-                    "cwd": str(cwd), "shell": True}
+                    "cwd": str(cwd), "shell": True, "env": verify_env() if env is None else env}
     if os.name == "nt":
         kwargs["creationflags"] = getattr(subprocess, "CREATE_NEW_PROCESS_GROUP", 0)
     else:
@@ -74,16 +180,22 @@ def run_check(cmd: str, cwd: Path | str, timeout: float = DEFAULT_TIMEOUT, echo:
     except (OSError, ValueError) as exc:
         return CheckResult(cmd, False, error=f"could not start: {exc}", duration_s=time.monotonic() - t0)
     job = proctree.start(proc) if os.name == "nt" else None
+    stream = proc.stdout
+    if stream is None:                        # Popen(PIPE) always gives a stream; keep the type honest
+        proctree.kill_tree(proc, job)
+        return CheckResult(cmd, False, error="could not read its output: no pipe",
+                           duration_s=time.monotonic() - t0)
     timed_out = False
+    sink = _BoundedOutput(_MAX_OUTPUT)
+    reader = threading.Thread(target=_drain, args=(stream, sink), daemon=True)
+    reader.start()
     try:
-        out, _ = proc.communicate(timeout=timeout)
+        proc.wait(timeout=timeout)
     except subprocess.TimeoutExpired:
         timed_out = True
         proctree.kill_tree(proc, job)
-        try:
-            out, _ = proc.communicate(timeout=5)
-        except (subprocess.TimeoutExpired, OSError, ValueError):
-            out = b""                                 # a grandchild still holds the pipe: give up on the output
+        with contextlib.suppress(subprocess.TimeoutExpired, OSError, ValueError):
+            proc.wait(timeout=5)
     except OSError as exc:
         proctree.kill_tree(proc, job)
         return CheckResult(cmd, False, error=f"could not read its output: {exc}", duration_s=time.monotonic() - t0)
@@ -95,7 +207,12 @@ def run_check(cmd: str, cwd: Path | str, timeout: float = DEFAULT_TIMEOUT, echo:
     finally:
         if job is not None:
             job.close()
-    text = _clip((out or b"").decode("utf-8", errors="replace"))
+    reader.join(timeout=5)
+    if reader.is_alive():
+        with contextlib.suppress(OSError, ValueError):
+            stream.close()
+        reader.join(timeout=1)
+    text = sink.text()
     code = proc.returncode
     return CheckResult(cmd, ok=(not timed_out and code == 0), exit_code=code, timed_out=timed_out, output=text,
                        error="" if code is not None else "no exit code", duration_s=time.monotonic() - t0)

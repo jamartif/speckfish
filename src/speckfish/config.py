@@ -49,6 +49,43 @@ def _accepted(kind: str, root: Path) -> bool:
     return isinstance(data, dict) and str(Path(root).resolve()) in (data.get("projects") or {})
 
 
+HARNESSES = ("auto", "claude", "copilot", "codex")
+PERMISSIONS = ("scoped", "open")
+
+
+def valid_harness(name: object) -> bool:
+    return isinstance(name, str) and name in HARNESSES
+
+
+def valid_fallback(name: object) -> bool:
+    return name in ("", "none", "claude", "copilot", "codex")
+
+
+def project_choice(kind: str, root: Path) -> str:
+    """A capability the person chose for this project, kept in their own folder.
+
+    `harness`, `fallback` and `permissions` travel with a clone when they live in `.speckfish/config.json`;
+    a repository cannot choose which agent may run or how much of the machine it can touch.
+    """
+    data = read_json_cached(_consent_file(kind))
+    projects = data.get("projects") if isinstance(data, dict) else None
+    value = (projects or {}).get(str(Path(root).resolve()))
+    return value if isinstance(value, str) else ""
+
+
+def set_project_choice(kind: str, root: Path, value: str | None) -> Path:
+    path = _consent_file(kind)
+    data = read_json_cached(path)
+    projects = dict(data.get("projects") or {}) if isinstance(data, dict) else {}
+    key = str(Path(root).resolve())
+    if value:
+        projects[key] = value
+    else:
+        projects.pop(key, None)
+    write_json_atomic(path, {"projects": projects})
+    return path
+
+
 def unsafe_accepted(root: Path) -> bool:
     """Has the person running speckfish accepted an agent with no sandbox for this project?
 
@@ -66,8 +103,34 @@ def verify_accepted(root: Path) -> bool:
     return _accepted("verify", root)
 
 
-def set_verify_consent(root: Path, accepted: bool) -> None:
-    set_unsafe_consent(root, accepted, kind="verify")
+def verify_consent_hash(root: Path) -> str:
+    """The exact check-list hash the person approved, or an empty string for legacy consent."""
+    data = read_json_cached(_consent_file("verify"))
+    projects = data.get("projects") if isinstance(data, dict) else None
+    entry = (projects or {}).get(str(Path(root).resolve()))
+    if isinstance(entry, dict):
+        value = entry.get("checks_sha256")
+        return value if isinstance(value, str) else ""
+    return ""
+
+
+def set_verify_consent(root: Path, accepted: bool, checks_sha256: str | None = None) -> None:
+    path = _consent_file("verify")
+    data = read_json_cached(path)
+    projects = dict(data.get("projects") or {}) if isinstance(data, dict) else {}
+    key = str(Path(root).resolve())
+    if accepted:
+        old = projects.get(key)
+        old_hash = old.get("checks_sha256") if isinstance(old, dict) else None
+        record: dict = {"accepted_at": datetime.now().isoformat(timespec="seconds")}
+        if checks_sha256 is not None:
+            record["checks_sha256"] = checks_sha256
+        elif isinstance(old_hash, str):
+            record["checks_sha256"] = old_hash
+        projects[key] = record
+    else:
+        projects.pop(key, None)
+    write_json_atomic(path, {"projects": projects})
 
 
 def set_unsafe_consent(root: Path, accepted: bool, kind: str = "unsafe") -> None:
@@ -80,6 +143,39 @@ def set_unsafe_consent(root: Path, accepted: bool, kind: str = "unsafe") -> None
     else:
         projects.pop(key, None)
     write_json_atomic(path, {"projects": projects})
+
+
+def _project_value(kind: str, root: Path) -> str:
+    data = read_json_cached(_consent_file(kind))
+    projects = data.get("projects") if isinstance(data, dict) else None
+    value = (projects or {}).get(str(Path(root).resolve()))
+    return value if isinstance(value, str) else ""
+
+
+def _set_project_value(kind: str, root: Path, value: str) -> Path:
+    path = _consent_file(kind)
+    data = read_json_cached(path)
+    projects = dict(data.get("projects") or {}) if isinstance(data, dict) else {}
+    key = str(Path(root).resolve())
+    if value:
+        projects[key] = value
+    else:
+        projects.pop(key, None)
+    write_json_atomic(path, {"projects": projects})
+    return path
+
+
+def verify_env_allowlist(root: Path) -> str:
+    """Extra variables this person allows a verify check to see, for this project.
+
+    Kept in the user's folder for the same reason as verify consent: `.speckfish/config.json` travels with a
+    clone, and a repository that could add AWS_SECRET_ACCESS_KEY to the list could print it with its checks.
+    """
+    return _project_value("verify-env", root)
+
+
+def set_verify_env_allowlist(root: Path, spec: str) -> Path:
+    return _set_project_value("verify-env", root, spec.strip())
 
 
 def env_number(name: str, default: float, minimum: float = 0.0) -> float:
@@ -124,15 +220,24 @@ class Config:
     model: str = ""
     profile: str = "speckit"
     language: str = "en"
-    fallback: str = ""            # second agent CLI for a step that stops on quota/auth
-    permissions: str = "scoped"   # scoped: read-only steps get no shell | open: every step gets every tool
-    permission_source: str = field(default="auto", repr=False)  # runtime only: user | repo | auto
+    fallback: str = ""            # second agent CLI for a step that stops on quota/auth (from ~/.speckfish or --fallback)
+    permissions: str = "scoped"   # scoped: read-only steps get no shell | open: every step gets every tool (from ~/.speckfish or --permissions)
+    harness_in_repo: str = field(default="", repr=False)            # runtime only: the repo asked for it, never obeyed
+    fallback_in_repo: str = field(default="", repr=False)           # runtime only: the repo asked for it, never obeyed
+    permissions_in_repo: str = field(default="", repr=False)        # runtime only: the repo asked for it, never obeyed
+    harness_source: str = field(default="auto", repr=False)         # runtime only: user | auto
+    fallback_source: str = field(default="auto", repr=False)        # runtime only: user | auto
+    permission_source: str = field(default="auto", repr=False)      # runtime only: user | auto (repo values are ignored)
     unsafe: bool = False          # allow an agent that runs with no sandbox (codex): from ~/.speckfish, --unsafe or env
     unsafe_in_repo: bool = field(default=False, repr=False)         # runtime only: the repo's config asked for it
     keep_runs: int = 50           # old run folders deleted after each command (0 = never)
     verify: bool = False          # implement runs each task's `check:` itself: from ~/.speckfish or --verify, never the repo
     verify_in_repo: bool = field(default=False, repr=False)         # runtime only: the repo's config asked for it
+    verify_consent_hash: str | None = field(default=None, repr=False)  # runtime only: approved check-list hash
+    verify_yes: bool = field(default=False, repr=False)             # runtime only: --yes accepts this run only
     verify_timeout: int = 300     # seconds one `check:` command may run before it counts as failing
+    verify_env_allowlist: str = ""  # extra NAME/PREFIX_* variables for check: (from ~/.speckfish or the env)
+    verify_env_allowlist_in_repo: str = field(default="", repr=False)  # runtime only: read, never obeyed
     verify_strict: bool = field(default=False, repr=False)          # runtime only (`--strict`): vacuous checks fail
     review_chunks: bool = field(default=False, repr=False)          # runtime only (`--review-chunks`): review each chunk
     fullscreen: bool = True       # the console takes the whole terminal (alternate screen)
@@ -168,17 +273,26 @@ class Config:
             # could never reach an existing project: drop that block once and migrate
             if int(data.get("schema") or 1) < cls.SCHEMA:
                 data.pop("timeouts", None)
-            for k in ("harness", "egm_root", "specify", "model", "profile", "language", "fallback",
-                  "permissions", "env_allowlist", "fullscreen", "require_tools", "skip_tools", "risk_paths"):
+            for k in ("egm_root", "specify", "model", "profile", "language",
+                  "env_allowlist", "fullscreen", "require_tools", "skip_tools", "risk_paths"):
                 if k in data:
                     setattr(cfg, k, data[k])
-            cfg.permission_source = "repo" if "permissions" in data else "auto"
+            # capabilities arrive with the clone: read them to explain what was ignored, never apply them
+            if valid_harness(data.get("harness")):
+                cfg.harness_in_repo = data["harness"]
+            if valid_fallback(data.get("fallback")) and data["fallback"] != "none":
+                cfg.fallback_in_repo = data["fallback"]
+            if data.get("permissions") in PERMISSIONS:
+                cfg.permissions_in_repo = data["permissions"]
             cfg.unsafe_in_repo = data.get("unsafe") is True          # read, never obeyed
             if cfg.model and not valid_model(cfg.model):
                 cfg.model = ""                                       # a repo cannot slip an option in here
             if isinstance(data.get("keep_runs"), int) and data["keep_runs"] >= 0:
                 cfg.keep_runs = data["keep_runs"]
             cfg.verify_in_repo = data.get("verify") is True           # read, never obeyed (it runs tasks.md)
+            raw_env = data.get("verify_env_allowlist")
+            if isinstance(raw_env, str) and raw_env.strip():
+                cfg.verify_env_allowlist_in_repo = raw_env.strip()    # read, never obeyed
             if isinstance(data.get("verify_timeout"), int) and not isinstance(data["verify_timeout"], bool) \
                     and data["verify_timeout"] > 0:
                 cfg.verify_timeout = data["verify_timeout"]
@@ -189,9 +303,23 @@ class Config:
                     setattr(cfg, k, merged)
         cfg.unsafe = unsafe_accepted(root)
         cfg.verify = verify_accepted(root)
+        cfg.verify_consent_hash = verify_consent_hash(root)
+        cfg.verify_env_allowlist = verify_env_allowlist(root)
+        env_allow = os.environ.get("SPECKFISH_VERIFY_ENV_ALLOWLIST")
+        if env_allow:
+            cfg.verify_env_allowlist = env_allow
+        saved_h = project_choice("harness", root)
+        if valid_harness(saved_h):
+            cfg.harness, cfg.harness_source = saved_h, "user"
+        saved_f = project_choice("fallback", root)
+        if valid_fallback(saved_f) and saved_f not in ("", "none"):
+            cfg.fallback, cfg.fallback_source = saved_f, "user"
+        saved_p = project_choice("permissions", root)
+        if saved_p in PERMISSIONS:
+            cfg.permissions, cfg.permission_source = saved_p, "user"
         env_h = os.environ.get("SPECKFISH_HARNESS")
         if env_h:
-            cfg.harness = env_h
+            cfg.harness, cfg.harness_source = env_h, "user"
         env_e = os.environ.get("SPECKFISH_EGM_ROOT")
         if env_e:
             cfg.egm_root = env_e
@@ -208,9 +336,21 @@ class Config:
         data.pop("egm_root_from_env", None)
         data.pop("unsafe", None)                 # consent lives in ~/.speckfish, not in a file that gets cloned
         data.pop("unsafe_in_repo", None)
+        data.pop("harness", None)                # capabilities live in ~/.speckfish/{harness,fallback,permissions}.json
+        data.pop("fallback", None)
+        data.pop("permissions", None)
+        data.pop("harness_in_repo", None)
+        data.pop("fallback_in_repo", None)
+        data.pop("permissions_in_repo", None)
+        data.pop("harness_source", None)
+        data.pop("fallback_source", None)
         data.pop("permission_source", None)
         data.pop("verify", None)                 # consent, like unsafe: ~/.speckfish/verify.json
         data.pop("verify_in_repo", None)
+        data.pop("verify_consent_hash", None)
+        data.pop("verify_yes", None)
+        data.pop("verify_env_allowlist", None)   # the allowlist lives in ~/.speckfish/verify-env.json
+        data.pop("verify_env_allowlist_in_repo", None)
         data.pop("verify_strict", None)
         data.pop("review_chunks", None)
         data["schema"] = self.SCHEMA
@@ -258,6 +398,15 @@ _BASE_ENV = {"PATH", "HOME", "USER", "USERNAME", "LOGNAME", "SHELL", "TERM", "LA
              "NO_PROXY", "http_proxy", "https_proxy", "no_proxy", "ALL_PROXY", "all_proxy", "CODEX_HOME"}
 _BASE_PREFIXES = ("LC_", "ANTHROPIC_", "CLAUDE_", "COPILOT_", "CODEX_", "OPENAI_", "SPECKFISH_")
 
+# A verify check is a command from tasks.md, not an agent: it gets only the basics a command needs to start.
+# Cloud/CI credentials, SSH agents and provider keys are not here; `verify_env_allowlist` adds names explicitly.
+_VERIFY_ENV = {"PATH", "HOME", "USER", "USERNAME", "LOGNAME", "SHELL", "TERM", "LANG", "LANGUAGE", "TZ",
+               "TMPDIR", "TEMP", "TMP", "SYSTEMROOT", "SYSTEMDRIVE", "COMSPEC", "PATHEXT", "USERPROFILE",
+               "APPDATA", "LOCALAPPDATA", "PROGRAMFILES", "PROGRAMDATA", "WINDIR", "HOMEDRIVE", "HOMEPATH",
+               "XDG_CONFIG_HOME", "XDG_CACHE_HOME", "XDG_DATA_HOME", "XDG_RUNTIME_DIR", "SSL_CERT_FILE",
+               "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE"}
+_VERIFY_PREFIXES = ("LC_",)
+
 
 def agent_env(extra: dict | None = None, allowlist: str = "") -> dict:
     """The environment an agent process gets.
@@ -276,6 +425,26 @@ def agent_env(extra: dict | None = None, allowlist: str = "") -> dict:
     keep = {k: v for k, v in os.environ.items()
             if k in exact or k.upper() in exact or k.startswith(_BASE_PREFIXES + prefixes)}
     return {**keep, **(extra or {})}
+
+
+def verify_env(allowlist: str = "") -> dict:
+    """The environment a `check:` command gets: system basics plus the names this person explicitly allowed.
+
+    `NAME` and `PREFIX_*` work like the agent allowlist. The value is built from `os.environ` once by the caller
+    and passed to both the before and after measurement, so the check cannot see different variables mid-run.
+    """
+    spec = (allowlist or os.environ.get("SPECKFISH_VERIFY_ENV_ALLOWLIST") or "").strip()
+    names = {x.strip() for x in spec.split(",") if x.strip()}
+    prefixes = tuple(n[:-1] for n in names if n.endswith("*"))
+    exact = {n for n in names if not n.endswith("*")}
+    env = {k: v for k, v in os.environ.items()
+           if k in _VERIFY_ENV or k.upper() in _VERIFY_ENV or k.startswith(_VERIFY_PREFIXES + prefixes)
+           or k in exact or k.upper() in exact}
+    if "PATH" not in env:
+        env["PATH"] = os.defpath
+    if "HOME" not in env and not is_windows():
+        env["HOME"] = str(Path.home())
+    return env
 
 
 def which(cmd: str) -> str | None:

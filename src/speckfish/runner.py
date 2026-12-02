@@ -625,8 +625,7 @@ def write_meta(cfg: Config, harness: Harness, inv: StepInvocation, prompt: str, 
         "ok": res.ok, "exit_code": res.exit_code, "duration_s": res.duration_s, "suspended_s": res.suspended_s,
         "cost": res.cost, "cost_unit": res.cost_unit, "model": res.model,
         "harness": harness.name, "harness_version": _agent_version(harness),
-        "permission_source": (getattr(cfg, "permissions_source", None)
-                              or getattr(cfg, "permission_source", "auto")),
+        "permission_source": getattr(cfg, "permission_source", "auto"),
         "argv": argv,
         "prompt_via": ("stdin" if getattr(inv, "stdin", None) is not None else
                        "file" if getattr(inv, "prompt_file", None) else "argv"),
