@@ -602,6 +602,11 @@ def _chunk_number(folder: Path) -> int:
     return max(used, default=0) + 1
 
 
+def chunk_scope(name: str, rid: str, n: int) -> str:
+    """A ledger scope that cannot be reused by the next run's own `chunk-1`."""
+    return f"{name}/{rid}/chunk-{n}"
+
+
 def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult, base: RK.Baseline,
                   stream: bool, budget: float | None = None) -> StepResult:
     """Classify what the chunk changed (5.1) and review it as that tier says; the findings go to the ledger.
@@ -624,7 +629,7 @@ def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult
     folder = cfg.runs_dir / rid / "artifacts" / f"chunks-{name}"
     folder.mkdir(parents=True, exist_ok=True)
     n = _chunk_number(folder)
-    scope = f"{name}/chunk-{n}"
+    scope = chunk_scope(name, rid, n)
     where = f"{' '.join(ids)} [{scope}]"
     notes = [f"risk {risk.tier}"]
     egm = cfg.egm_path()
