@@ -5,6 +5,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Development: `go` and `next` have a true end-to-end test.** A fake harness runs through the real CLI,
+  flow, runner and validators, writing `spec.md`, `plan.md`, `tasks.md`, the review report and the drift
+  report. The test covers a full `go` chain and a single-step `next` without invoking an agent.
 - **Development: the smoke suite is split by area.** The former 2,100-line `tests/test_smoke.py` is now six
   modules (CLI, editors, split, output, feature batches and `go`/`next` flow). All 152 test functions and
   their assertions are unchanged, so failures point to a smaller file.
