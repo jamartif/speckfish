@@ -150,7 +150,7 @@ def test_run_batch_retries_once_with_the_fallback_harness(tmp_path, monkeypatch)
     cfg = _cfg(tmp_path)
     feats = [_feature(tmp_path, "001-a")]
     (cfg.runs_dir / "rid").mkdir(parents=True)
-    monkeypatch.setattr(S, "get_harness", lambda cfg_, name=None: NS(name="codex"))
+    monkeypatch.setattr(S, "get_harness", lambda cfg_, name=None: NS(name=name or "claude"))
     used = []
 
     def run_one(h, f):
@@ -159,9 +159,9 @@ def test_run_batch_retries_once_with_the_fallback_harness(tmp_path, monkeypatch)
             return StepResult(step="x", ok=False, exit_code=1, duration_s=1.0, error_kind="quota")
         return _ok("x")
 
-    out = S.run_batch(cfg, "review", feats, NS(name="claude"), "rid", run_one, fallback="codex")
-    assert used == ["claude", "codex"]
-    assert out["switched"] == ["001-a -> codex"] and out["done"] is True
+    out = S.run_batch(cfg, "review", feats, NS(name="claude"), "rid", run_one, fallback="alt")
+    assert used == ["claude", "alt"]
+    assert out["switched"] == ["001-a -> alt"] and out["done"] is True
 
 
 # ---- the command table ----

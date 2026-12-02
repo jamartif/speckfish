@@ -180,6 +180,28 @@ def set_verify_env_allowlist(root: Path, spec: str) -> Path:
     return _set_project_value("verify-env", root, spec.strip())
 
 
+def shell_choices(root: Path) -> frozenset[str]:
+    """The exact step kinds this person allowed a shell for, in their own folder."""
+    data = read_json_cached(_consent_file("shell"))
+    projects = data.get("projects") if isinstance(data, dict) else None
+    value = (projects or {}).get(str(Path(root).resolve()))
+    return frozenset(v for v in value if isinstance(v, str)) if isinstance(value, list) else frozenset()
+
+
+def set_shell_choices(root: Path, kinds: frozenset[str] | set[str]) -> Path:
+    values = sorted(set(kinds))
+    return _set_project_value_file("shell", root, values)
+
+
+def _set_project_value_file(kind: str, root: Path, value: object) -> Path:
+    path = _consent_file(kind)
+    data = read_json_cached(path)
+    projects = dict(data.get("projects") or {}) if isinstance(data, dict) else {}
+    projects[str(Path(root).resolve())] = value
+    write_json_atomic(path, {"projects": projects})
+    return path
+
+
 def env_number(name: str, default: float, minimum: float = 0.0) -> float:
     """A numeric environment variable; anything unusable (text, negative) falls back to the default."""
     raw = os.environ.get(name)
@@ -240,6 +262,7 @@ class Config:
     verify_timeout: int = 300     # seconds one `check:` command may run before it counts as failing
     verify_env_allowlist: str = ""  # extra NAME/PREFIX_* variables for check: (from ~/.speckfish or the env)
     verify_env_allowlist_in_repo: str = field(default="", repr=False)  # runtime only: read, never obeyed
+    allowed_shell: frozenset[str] = field(default_factory=frozenset, repr=False)  # runtime only: exact kinds
     verify_strict: bool = field(default=False, repr=False)          # runtime only (`--strict`): vacuous checks fail
     review_chunks: bool = field(default=False, repr=False)          # runtime only (`--review-chunks`): review each chunk
     fullscreen: bool = True       # the console takes the whole terminal (alternate screen)
@@ -307,6 +330,7 @@ class Config:
         cfg.verify = verify_accepted(root)
         cfg.verify_consent_hash = verify_consent_hash(root)
         cfg.verify_env_allowlist = verify_env_allowlist(root)
+        cfg.allowed_shell = shell_choices(root)
         env_allow = os.environ.get("SPECKFISH_VERIFY_ENV_ALLOWLIST")
         if env_allow:
             cfg.verify_env_allowlist = env_allow
@@ -353,6 +377,7 @@ class Config:
         data.pop("verify_yes", None)
         data.pop("verify_env_allowlist", None)   # the allowlist lives in ~/.speckfish/verify-env.json
         data.pop("verify_env_allowlist_in_repo", None)
+        data.pop("allowed_shell", None)
         data.pop("verify_strict", None)
         data.pop("review_chunks", None)
         data["schema"] = self.SCHEMA
