@@ -5,6 +5,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Development: the smoke suite is split by area.** The former 2,100-line `tests/test_smoke.py` is now six
+  modules (CLI, editors, split, output, feature batches and `go`/`next` flow). All 152 test functions and
+  their assertions are unchanged, so failures point to a smaller file.
 - **Run files are private from the moment they are created.** On POSIX, `.speckfish`, runs, logs,
   artifacts and evidence folders are `0700`; logs, prompts, evidence, `state.json`, result and metadata
   files, and their atomic temporaries are opened `0600` before any content is written. Windows relies on

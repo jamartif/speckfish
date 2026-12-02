@@ -1149,6 +1149,9 @@ is monkeypatched). CI runs it on Ubuntu and Windows, Python 3.10 and 3.12, on ev
 its own workflow (`tests-macos.yml`: weekly, on tags and manually) because this account's macOS runners
 queue and then get cancelled without executing a step — that says nothing about the code.
 
+The former smoke suite is split by area under `tests/test_smoke_*.py` (CLI, editors, split, output,
+feature batches, and the `go`/`next` flow), so a failure names the subsystem instead of one large file.
+
 Branch → pull request → checks → squash merge. Details, including how a release is cut, are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
