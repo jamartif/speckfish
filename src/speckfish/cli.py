@@ -983,15 +983,19 @@ def cmd_verify(run: Run) -> int:
     entries: dict[str, dict] = {}
     ticked = [t for t in tasks if t["done"]]
     cmds = [t["check"] for t in ticked if t.get("check")]
+    check_env = V.verify_env(cfg.verify_env_allowlist)
+    env_names = ", ".join(sorted(check_env)) or "(none)"
     if cmds and not (getattr(args, "yes", False) or cfg.verify):
         # the commands come from tasks.md, which may have arrived with a clone: a person says yes first
-        listing = "\n".join(f"  $ {c}" for c in dict.fromkeys(cmds))
+        listing = "\n".join(f"  $ {V.display_command(c)}" for c in dict.fromkeys(cmds))
         if not (sys.stdin.isatty() and sys.stderr.isatty()):
             msg = ("speckfish verify runs the check: commands of tasks.md outside any sandbox. Read them, then "
                    "run again with --yes (or accept them for this project: `speckfish config verify=true`)")
-            run.emit({"error": msg, "commands": list(dict.fromkeys(cmds))}, f"{listing}\nERROR: {msg}")
+            shown = list(dict.fromkeys(V.display_command(c) for c in cmds))
+            run.emit({"error": msg, "commands": shown}, f"{listing}\nERROR: {msg}")
             return EXIT_ENV
-        print(f"speckfish verify will run these commands from tasks.md, outside any sandbox:\n{listing}",
+        print(f"speckfish verify will run these commands from tasks.md, outside any sandbox:\n{listing}\n"
+              f"environment: {env_names} (names only). --yes is not a sandbox.",
               file=sys.stderr)
         try:
             answer = input("Run them? [y/N] ").strip().lower()
@@ -1001,11 +1005,12 @@ def cmd_verify(run: Run) -> int:
             run.emit({"error": "not confirmed"}, "nothing was run")
             return EXIT_ENV
     elif cmds:
-        print("speckfish verify runs the commands written in tasks.md:", file=sys.stderr)
+        print(f"speckfish verify runs the commands written in tasks.md with a minimal environment "
+              f"({env_names}); --yes is not a sandbox:", file=sys.stderr)
     for t in ticked:
         after = None
         if t.get("check"):
-            after = V.run_check(t["check"], cfg.root, cfg.verify_timeout)
+            after = V.run_check(t["check"], cfg.root, cfg.verify_timeout, env=check_env)
             V.write_log(folder, t["id"], "after", after)
         entries[t["id"]] = V.entry(t, V.classify(t.get("check"), None, after), None, after, folder)
     from . import decisions as D
@@ -1183,7 +1188,7 @@ def cmd_config(run: Run) -> int:
         key = key.strip()
         allowed = {"harness", "model", "profile", "egm_root", "specify", "language", "fallback",
                    "permissions", "unsafe", "env_allowlist", "keep_runs", "fullscreen", "require_tools", "skip_tools",
-                   "verify", "verify_timeout", "risk_paths"}
+                   "verify", "verify_timeout", "verify_env_allowlist", "risk_paths"}
         if key.startswith("timeout."):
             step = key.split(".", 1)[1]
             if not value.strip().isdigit():
@@ -1223,6 +1228,15 @@ def cmd_config(run: Run) -> int:
             cfg.keep_runs = int(value)
             path = cfg.save()
             run.emit({"saved": norm(path), key: cfg.keep_runs}, f"saved {key}={cfg.keep_runs} → {norm(path)}")
+            return EXIT_OK
+        if key == "verify_env_allowlist":
+            from .config import set_verify_env_allowlist
+            path = set_verify_env_allowlist(cfg.root, value)
+            cfg.verify_env_allowlist = value
+            cfg.save()      # a project setting, but this list lives in the user's home, not the clone
+            run.emit({"saved": norm(path), key: value},
+                     f"saved {key}={value} for this project in ~/.speckfish/verify-env.json "
+                     f"(not in the repository)")
             return EXIT_OK
         if key in ("unsafe", "fullscreen", "verify"):
             if value.lower() not in ("true", "false", "1", "0", "yes", "no", "on", "off"):
@@ -1632,6 +1646,10 @@ def main(argv: list[str] | None = None) -> int:
         print("note: this repository's .speckfish/config.json asks for verify=true. It is ignored: the checks "
               "are commands from tasks.md. Use --verify, or `speckfish config verify=true` to accept it for "
               "this project (stored in ~/.speckfish).", file=sys.stderr)
+    if cfg.verify_env_allowlist_in_repo and args.cmd in ("verify", "implement", "go", "next"):
+        print("note: this repository's .speckfish/config.json sets verify_env_allowlist. It is ignored: a "
+              "clone cannot expose your environment. Use `speckfish config verify_env_allowlist=NAME` "
+              "(stored for this project in ~/.speckfish).", file=sys.stderr)
     if getattr(args, "review_chunks", False):
         cfg.review_chunks = True
     from . import prompts as _prompts

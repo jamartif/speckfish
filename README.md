@@ -353,8 +353,8 @@ speckfish runs these itself (no agent), from the project root, and classifies ea
 | `failing` | non-zero exit, timeout or a command that does not exist | no: the box is unticked |
 | `not-run` | the task has no check | not verified |
 
-- `speckfish implement --verify` (also `go --implement --verify`, or `config verify=true`) measures the checks before a chunk and after it, and unticks only the checkbox of a ticked task whose check fails; the loop sends it again and the usual stall detection stops it if nothing advances. The command run after the chunk is the one `tasks.md` had **before** the agent started: a check the agent rewrote or added during the chunk is `check-changed`, which fails. It is opt-in because it runs commands written in `tasks.md`, outside the agent's sandbox: each one is printed before it runs, and `config verify=true` is stored in `~/.speckfish/verify.json`, never in the repository (a `verify` key in a cloned `.speckfish/config.json` is ignored, with a note). `config verify_timeout=<seconds>` (default 300) bounds each command.
-- `speckfish verify [--feature X] [--strict] [--yes]` asks before running anything (it lists the commands); without a terminal it needs `--yes`, or `config verify=true` for the project. It runs the checks of every ticked task and writes `verification.md` and `verify.json` under `.speckfish/runs/<id>/artifacts/verify-<feature>/`, with one log per task, the `[MANUAL]` and `not-run` tasks and a traceability report (spec ids `FR-xxx`, `SC-xxx`, `User Story N` against the ids the tasks cite; it never blocks). It does not edit `tasks.md`. Exit `0` when nothing failed, `1` when a check failed (or was vacuous with `--strict`), `2` without a `tasks.md`.
+- `speckfish implement --verify` (also `go --implement --verify`, or `config verify=true`) measures the checks before a chunk and after it, and unticks only the checkbox of a ticked task whose check fails; the loop sends it again and the usual stall detection stops it if nothing advances. The command run after the chunk is the one `tasks.md` had **before** the agent started: a check the agent rewrote or added during the chunk is `check-changed`, which fails. It is opt-in because it runs commands written in `tasks.md`, outside the agent's sandbox: each one is printed before it runs, and `config verify=true` is stored in `~/.speckfish/verify.json`, never in the repository (a `verify` key in a cloned `.speckfish/config.json` is ignored, with a note). `config verify_timeout=<seconds>` (default 300) bounds each command. Each check gets a minimal environment (`PATH`, `HOME`, locale and Windows basics), plus `config verify_env_allowlist=NAME,PREFIX_*` stored in `~/.speckfish/verify-env.json`; cloud/CI tokens and `SSH_AUTH_SOCK` are not inherited unless named there. Output is capped at 200 KB and the command shown has terminal control sequences stripped; the evidence log keeps the original.
+- `speckfish verify [--feature X] [--strict] [--yes]` asks before running anything (it lists the commands and the effective environment variable names); without a terminal it needs `--yes`, or `config verify=true` for the project. `--yes` skips the question; it is **not** a sandbox. It runs the checks of every ticked task and writes `verification.md` and `verify.json` under `.speckfish/runs/<id>/artifacts/verify-<feature>/`, with one log per task, the `[MANUAL]` and `not-run` tasks and a traceability report (spec ids `FR-xxx`, `SC-xxx`, `User Story N` against the ids the tasks cite; it never blocks). It does not edit `tasks.md`. Exit `0` when nothing failed, `1` when a check failed (or was vacuous with `--strict`), `2` without a `tasks.md`.
 
 ### Risk, decided by the change
 
@@ -1029,6 +1029,7 @@ $ speckfish review --interactive
 | `fullscreen` | `true` | the console takes the whole terminal |
 | `verify` | `false` | `implement` runs each task's `check:` and unticks the tasks whose check fails (same as `--verify`). Stored in `~/.speckfish/verify.json` for this project, not in the repository |
 | `verify_timeout` | `300` | seconds a `check:` command may run before it counts as failing |
+| `verify_env_allowlist` | — | `NAME,PREFIX_*`: extra variables a `check:` may inherit. Stored in `~/.speckfish/verify-env.json` for this project, not in the repository; a repo value is ignored |
 | `risk_paths` | — | comma list of extra path patterns (`src/legacy/*,ledger/`) that make a change risk tier 2; it can only raise a tier |
 | `egm_root` · `specify` · `timeout.<step>` | | where EGM is, how to run Spec Kit, per-step timeouts in seconds |
 
@@ -1037,6 +1038,7 @@ $ speckfish review --interactive
 | `SPECKFISH_HARNESS` · `SPECKFISH_EGM_ROOT` | override `harness` / `egm_root` |
 | `SPECKFISH_UNSAFE=1` | accept an agent with no sandbox (for a disposable CI container) |
 | `SPECKFISH_ENV_ALLOWLIST` | same as `env_allowlist` |
+| `SPECKFISH_VERIFY_ENV_ALLOWLIST` | same as `verify_env_allowlist`, for `check:` commands |
 | `SPECKFISH_TRUST_ALL=1` | skip the EGM trust check (disposable CI container only) |
 | `SPECKFISH_HOME` | where `trusted.json` lives (default `~/.speckfish`) |
 | `SPECKFISH_VERBOSE=1` · `SPECKFISH_FULLSCREEN=0` · `NO_COLOR` | keep every action / no full screen / no colour |
