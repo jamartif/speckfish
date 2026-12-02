@@ -369,8 +369,9 @@ The tier comes from the changed paths and from the added lines, so password hash
 
 Symlinks are not followed: the diff shows `symlink -> <target>` as text and the path is tier 2. Sensitive
 ignored files such as `.env` are included and redacted as `<contenido redactado>` plus a SHA-256 before the
-diff reaches the reviewer; ordinary ignored build output is left out. A hardlink to an external file cannot
-be distinguished by `lstat` and remains outside this check.
+diff reaches the reviewer; ordinary ignored build output is left out. Binary and large (>400 KB) changes
+are opaque tier 2 changes represented by kind, size and SHA-256, not content. A hardlink to an external file
+cannot be distinguished by `lstat` and remains outside this check.
 
 ### A review that converges: the findings ledger
 

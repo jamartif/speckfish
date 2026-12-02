@@ -5,6 +5,10 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Binary and large changes are opaque tier 2 evidence.** Files over 400 KB and binaries are hashed without
+  loading their content into the diff; a changed hash produces a review and blocking decision. Metadata-only
+  comparisons use the stored kind, size and SHA-256, so an unchanged binary in an earlier baseline is not
+  blamed on the next chunk.
 - **Risk treats symlinks and ignored secrets safely.** Paths are normalized and confined to the project;
   symlink targets are recorded as `symlink -> …` without following them, and sensitive ignored paths such as
   `.env` are included as tier 2. Their diff is replaced by `<contenido redactado>` plus a SHA-256; ordinary
