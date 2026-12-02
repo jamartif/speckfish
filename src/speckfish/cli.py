@@ -987,28 +987,20 @@ def cmd_verify(run: Run) -> int:
     cmds = [t["check"] for t in ticked if t.get("check")]
     check_env = V.verify_env(cfg.verify_env_allowlist)
     env_names = ", ".join(sorted(check_env)) or "(none)"
-    if cmds and not (getattr(args, "yes", False) or cfg.verify):
+    if cmds:
         # the commands come from tasks.md, which may have arrived with a clone: a person says yes first
-        listing = "\n".join(f"  $ {V.display_command(c)}" for c in dict.fromkeys(cmds))
-        if not (sys.stdin.isatty() and sys.stderr.isatty()):
-            msg = ("speckfish verify runs the check: commands of tasks.md outside any sandbox. Read them, then "
-                   "run again with --yes (or accept them for this project: `speckfish config verify=true`)")
+        ok, why = V.ensure_consent(cfg, tasks, yes=bool(getattr(args, "yes", False)))
+        if not ok:
+            listing = "\n".join(f"  $ {V.display_command(c)}" for c in dict.fromkeys(cmds))
             shown = list(dict.fromkeys(V.display_command(c) for c in cmds))
-            run.emit({"error": msg, "commands": shown}, f"{listing}\nERROR: {msg}")
+            run.emit({"error": why, "commands": shown}, f"{listing}\nERROR: {why}")
             return EXIT_ENV
-        print(f"speckfish verify will run these commands from tasks.md, outside any sandbox:\n{listing}\n"
-              f"environment: {env_names} (names only). --yes is not a sandbox.",
-              file=sys.stderr)
-        try:
-            answer = input("Run them? [y/N] ").strip().lower()
-        except EOFError:
-            answer = ""
-        if answer not in ("y", "yes", "s", "si", "sí"):
-            run.emit({"error": "not confirmed"}, "nothing was run")
-            return EXIT_ENV
-    elif cmds:
-        print(f"speckfish verify runs the commands written in tasks.md with a minimal environment "
-              f"({env_names}); --yes is not a sandbox:", file=sys.stderr)
+        if V.consent_matches(cfg, tasks):
+            print(f"speckfish verify runs the commands written in tasks.md with a minimal environment "
+                  f"({env_names}); --yes is not a sandbox:", file=sys.stderr)
+        else:
+            print(f"speckfish verify runs the commands written in tasks.md with a minimal environment "
+                  f"({env_names}) for this run only (--yes); --yes is not a sandbox:", file=sys.stderr)
     for t in ticked:
         after = None
         if t.get("check"):
@@ -1270,8 +1262,14 @@ def cmd_config(run: Run) -> int:
                          f"(not in the repository)")
                 return EXIT_OK
             if key == "verify":
+                from . import verify as V
                 from .config import set_verify_consent
-                set_verify_consent(cfg.root, on)      # in ~/.speckfish: the checks come from tasks.md
+                from .workspace import parse_tasks
+                feat = S.current_feature(cfg)
+                tasks = parse_tasks(feat / "tasks.md") if feat else []
+                digest = V.checks_hash(tasks) if on else ""
+                set_verify_consent(cfg.root, on, digest if on else None)
+                cfg.verify, cfg.verify_consent_hash = on, digest
                 run.emit({"saved": "~/.speckfish/verify.json", key: on},
                          f"saved verify={str(on).lower()} for this project in ~/.speckfish/verify.json "
                          f"(not in the repository)")
@@ -1669,6 +1667,8 @@ def main(argv: list[str] | None = None) -> int:
             cfg.verify = True                  # `implement --strict` means `--verify` with the strict reading
     if getattr(args, "verify", False):
         cfg.verify = True
+    if getattr(args, "yes", False):
+        cfg.verify_yes = True                 # one-run consent; never persisted
     if cfg.verify_in_repo and not cfg.verify and args.cmd in ("implement", "go", "next"):
         print("note: this repository's .speckfish/config.json asks for verify=true. It is ignored: the checks "
               "are commands from tasks.md. Use --verify, or `speckfish config verify=true` to accept it for "

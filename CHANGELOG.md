@@ -5,6 +5,10 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **`verify` consent is bound to the exact `check:` list.** `config verify=true` records a hash of the
+  ordered commands; if `tasks.md` changes or gains a check, `speckfish verify` and `implement --verify`
+  list it and ask again. `--yes` accepts only that execution and does not move the saved hash. A check
+  edited outside the current implement chunk fails the step before its measurement.
 - **`verify` checks no longer inherit the whole environment.** Every `check:` gets only the system basics
   (`PATH`, `HOME`, locale and Windows variables) plus explicit names from `verify_env_allowlist`; cloud/CI
   credentials and `SSH_AUTH_SOCK` stay out by default. The allowlist is stored per project in

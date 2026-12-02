@@ -103,8 +103,34 @@ def verify_accepted(root: Path) -> bool:
     return _accepted("verify", root)
 
 
-def set_verify_consent(root: Path, accepted: bool) -> None:
-    set_unsafe_consent(root, accepted, kind="verify")
+def verify_consent_hash(root: Path) -> str:
+    """The exact check-list hash the person approved, or an empty string for legacy consent."""
+    data = read_json_cached(_consent_file("verify"))
+    projects = data.get("projects") if isinstance(data, dict) else None
+    entry = (projects or {}).get(str(Path(root).resolve()))
+    if isinstance(entry, dict):
+        value = entry.get("checks_sha256")
+        return value if isinstance(value, str) else ""
+    return ""
+
+
+def set_verify_consent(root: Path, accepted: bool, checks_sha256: str | None = None) -> None:
+    path = _consent_file("verify")
+    data = read_json_cached(path)
+    projects = dict(data.get("projects") or {}) if isinstance(data, dict) else {}
+    key = str(Path(root).resolve())
+    if accepted:
+        old = projects.get(key)
+        old_hash = old.get("checks_sha256") if isinstance(old, dict) else None
+        record: dict = {"accepted_at": datetime.now().isoformat(timespec="seconds")}
+        if checks_sha256 is not None:
+            record["checks_sha256"] = checks_sha256
+        elif isinstance(old_hash, str):
+            record["checks_sha256"] = old_hash
+        projects[key] = record
+    else:
+        projects.pop(key, None)
+    write_json_atomic(path, {"projects": projects})
 
 
 def set_unsafe_consent(root: Path, accepted: bool, kind: str = "unsafe") -> None:
@@ -207,6 +233,8 @@ class Config:
     keep_runs: int = 50           # old run folders deleted after each command (0 = never)
     verify: bool = False          # implement runs each task's `check:` itself: from ~/.speckfish or --verify, never the repo
     verify_in_repo: bool = field(default=False, repr=False)         # runtime only: the repo's config asked for it
+    verify_consent_hash: str | None = field(default=None, repr=False)  # runtime only: approved check-list hash
+    verify_yes: bool = field(default=False, repr=False)             # runtime only: --yes accepts this run only
     verify_timeout: int = 300     # seconds one `check:` command may run before it counts as failing
     verify_env_allowlist: str = ""  # extra NAME/PREFIX_* variables for check: (from ~/.speckfish or the env)
     verify_env_allowlist_in_repo: str = field(default="", repr=False)  # runtime only: read, never obeyed
@@ -275,6 +303,7 @@ class Config:
                     setattr(cfg, k, merged)
         cfg.unsafe = unsafe_accepted(root)
         cfg.verify = verify_accepted(root)
+        cfg.verify_consent_hash = verify_consent_hash(root)
         cfg.verify_env_allowlist = verify_env_allowlist(root)
         env_allow = os.environ.get("SPECKFISH_VERIFY_ENV_ALLOWLIST")
         if env_allow:
@@ -318,6 +347,8 @@ class Config:
         data.pop("permissions_source", None)
         data.pop("verify", None)                 # consent, like unsafe: ~/.speckfish/verify.json
         data.pop("verify_in_repo", None)
+        data.pop("verify_consent_hash", None)
+        data.pop("verify_yes", None)
         data.pop("verify_env_allowlist", None)   # the allowlist lives in ~/.speckfish/verify-env.json
         data.pop("verify_env_allowlist_in_repo", None)
         data.pop("verify_strict", None)
