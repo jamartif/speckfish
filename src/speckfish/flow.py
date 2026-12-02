@@ -317,6 +317,15 @@ def _budget_left(budget: float | None, *costs: float | None) -> float | None:
     return max(0.0, float(budget) - sum(float(c or 0) for c in costs))
 
 
+def _budget_exhausted(budget: float | None) -> bool:
+    return budget is not None and budget <= 0
+
+
+def _budget_stop(step: str, kind: str, before: str) -> StepResult:
+    return StepResult(step=step, kind=kind, ok=False, exit_code=2, duration_s=0.0,
+                      error=f"budget reached before {before}", error_kind="budget")
+
+
 def _budget_kwargs(budget: float | None) -> dict:
     return {} if budget is None else {"budget": budget}
 
@@ -331,6 +340,8 @@ def do_revise(cfg: Config, feature: Path, rid: str, harness, majors: bool = Fals
     """
     report = report or review_report_for(cfg, feature.name)
     label = unique_label(cfg, rid, f"revise-{feature.name}")
+    if _budget_exhausted(budget):
+        return _budget_stop(label, "revise", "the revision")
     if report is None:
         return StepResult(step=label, kind="revise", ok=False, exit_code=2, duration_s=0.0,
                           error=f"no review report for {feature.name}: run `speckfish review` first")
@@ -421,6 +432,8 @@ def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int
                        skip: frozenset[str] = frozenset(),
                        budget: float | None = None) -> StepResult:
     """Implement the next `chunk` pending tasks; with `--review-chunks`, then review what they changed."""
+    if _budget_exhausted(budget):
+        return _budget_stop(f"implement-{feature.name}", "implement", "the chunk")
     if not getattr(cfg, "review_chunks", False) or dry_run:
         return _implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run, skip, budget)
     if getattr(harness, "slash_commands", False) and not cfg.egm_path():
@@ -443,6 +456,8 @@ def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int =
     name = feature.name
     tasks = next_chunk(parse_tasks(feature / "tasks.md"), chunk, frozenset(skip) | D.parked_ids(feature))
     label = unique_label(cfg, rid, f"implement-{name}")
+    if _budget_exhausted(budget):
+        return _budget_stop(label, "implement", "the chunk")
     if not tasks:
         return StepResult(step=label, kind="implement", ok=True, exit_code=0, duration_s=0.0,
                           verdict="no pending task")
@@ -460,6 +475,12 @@ def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int =
     stuck_on_ticks = (res.error or "").startswith("implement finished without ticking")
     recovered, reconciled_ids = False, []
     if left and (res.ok or stuck_on_ticks):
+        remaining = _budget_left(budget, res.cost)
+        if _budget_exhausted(remaining):
+            res.ok = False
+            res.error_kind = "budget"
+            res.error = "budget reached before reconcile"
+            return res
         # the agent wrote code but left the boxes alone: check the work against the code and tick it
         tasks_md = feature / "tasks.md"
         text_before = tasks_md.read_text(encoding="utf-8", errors="replace")
@@ -467,7 +488,7 @@ def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int =
         rec = run_step(cfg, harness, unique_label(cfg, rid, f"reconcile-{name}"),
                        S.with_language(reconcile_prompt(feature, left), cfg), cfg.root, rid,
                        cfg.egm_path(), kind="reconcile", stream=stream,
-                       budget=_budget_left(budget, res.cost))
+                       budget=remaining)
         res.reconcile_message = rec.agent_message
         if rec.cost:
             res.cost = float(res.cost or 0) + float(rec.cost)
@@ -562,6 +583,11 @@ def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult
     notes = [f"risk {risk.tier}"]
     egm = cfg.egm_path()
     spent = float(res.cost or 0)
+    if _budget_exhausted(_budget_left(budget, spent)):
+        res.ok, res.error_kind = False, "budget"
+        res.error = "budget reached before the chunk review"
+        res.verdict += "  [budget reached before the chunk review]"
+        return res
 
     def park(why: str, evidence: Path) -> None:
         q = D.add(feature, D.BLOCKING, f"the chunk {' '.join(ids)} needs a decision: {why}", _rel(cfg, evidence), where)
@@ -573,6 +599,12 @@ def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult
         park(f"sensitive change (risk tier 2: {why})", first_diff)
     current, round_no, diff_path = changes, 1, first_diff
     while True:
+        remaining = _budget_left(budget, spent)
+        if _budget_exhausted(remaining):
+            res.ok, res.error_kind = False, "budget"
+            res.error = "budget reached before the chunk review"
+            notes.append("budget reached")
+            break
         if round_no > 1:
             diff_path = _write_diff(folder / f"chunk-{n}-r{round_no}.diff", current)
         brief = folder / f"chunk-{n}-r{round_no}.brief.md" if round_no > 1 else folder / f"chunk-{n}.brief.md"
@@ -584,7 +616,7 @@ def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult
             cfg.runs_dir / rid / "artifacts" / label, egm or cfg.root), cfg)
         rev = run_step(cfg, harness, label, prompt, cfg.root, rid, egm, kind="review",
                        schema=prompts.SCHEMAS["review"], stream=stream,
-                       budget=_budget_left(budget, spent))
+                       budget=remaining)
         spent += float(rev.cost or 0)
         if not rev.ok:
             D.add(feature, D.REVIEW_AFTER, f"the review of the chunk {' '.join(ids)} did not run: "
@@ -602,10 +634,16 @@ def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult
                  else "every blocker repeats one already sent", diff_path)
             break
         before_fix = RK.capture(cfg.root)
+        remaining = _budget_left(budget, spent)
+        if _budget_exhausted(remaining):
+            res.ok, res.error_kind = False, "budget"
+            res.error = "budget reached before the chunk fix"
+            notes.append("budget reached")
+            break
         fix = run_step(cfg, harness, unique_label(cfg, rid, f"fix-{name}-{n}"),
                        S.with_language(prompts.chunk_fix_prompt(tasks, [f["text"] for f in rr["new"]], diff_path), cfg),
                        cfg.root, rid, egm, kind="fix", stream=stream,
-                       budget=_budget_left(budget, spent))
+                       budget=remaining)
         spent += float(fix.cost or 0)
         current = _chunk_changes(before_fix) if before_fix is not None else None
         if not fix.ok or not current:
@@ -990,7 +1028,8 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
                                     **_budget_kwargs(split_budget))
             out["steps"]["specify"] = {"ok": bool(sp.get("ok") or sp.get("dry_run")),
                                        "specs": [s["path"] for s in sp.get("specs", [])],
-                                       "error": sp.get("error", "")}
+                                       "error": sp.get("error", ""),
+                                       "error_kind": sp.get("error_kind", "")}
             ok = out["steps"]["specify"]["ok"]
             for step in (sp.get("steps") or {}).values():
                 meter.add_cost(step.get("cost"), step.get("cost_unit"))
@@ -1002,7 +1041,8 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
             out["steps"]["specify"] = res.to_dict()
             ok = res.ok
         if not ok:
-            out.update(ok=False, stopped_at="specify")
+            out.update(ok=False, stopped_at="specify", error=out["steps"]["specify"].get("error", ""),
+                       error_kind=out["steps"]["specify"].get("error_kind", ""))
             return out
         if dry_run:
             return out

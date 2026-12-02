@@ -8,7 +8,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 - **`--budget` now caps the agent call in progress.** The remaining chain budget is passed through every
   `do_*` step (including reconcile and chunk review/fix) as the next step's cap: Claude gets
   `--max-budget-usd` and Copilot `--max-ai-credits`. The remainder is only used in the budget's unit, so a
-  fallback in another currency is still tracked separately.
+  fallback in another currency is still tracked separately. When the remainder reaches exactly zero, the
+  nested step is not launched: it returns the same budget-stop result instead of falling back to a default
+  per-step cap.
 
 Done means evidence (PLAN.md, phase 4): speckfish runs the checks itself instead of trusting a ticked box.
 

@@ -269,6 +269,26 @@ def test_every_agent_step_wrapper_forwards_the_budget(tmp_path, monkeypatch):
     assert seen == [4.0] * 6
 
 
+def test_a_zero_remaining_budget_never_calls_the_agent(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    feat = tmp_path / "specs" / "001-a"
+    feat.mkdir(parents=True)
+    spec = feat / "spec.md"
+    spec.write_text("# spec", encoding="utf-8")
+    h = NS(name="fake", slash_commands=False)
+
+    def run_step(*args, **k):
+        pytest.fail("the agent must not run with zero budget")
+
+    monkeypatch.setattr(S, "run_step", run_step)
+    for res in (S.do_specify(cfg, "idea", "rid", h, stream=False, budget=0.0),
+                S.do_plan(cfg, "", "rid", h, stream=False, feature=feat.name, budget=0.0),
+                S.do_review(cfg, str(spec), "rid", h, stream=False, budget=0.0),
+                S.do_skill(cfg, "tasks", "", "rid", h, stream=False, feature=feat.name, budget=0.0),
+                S.do_drift(cfg, str(feat), "rid", h, stream=False, budget=0.0)):
+        assert res.ok is False and res.error_kind == "budget" and "budget reached" in res.error
+
+
 def test_batch_agent_steps_share_the_remaining_budget(tmp_path, monkeypatch):
     def features(root):
         for name in ("001-a", "002-b"):

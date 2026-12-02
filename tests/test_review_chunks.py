@@ -130,6 +130,15 @@ def test_chunk_review_gets_only_the_budget_still_left(tmp_path, monkeypatch):
     assert ag.budgets == [3.0, 2.0]
 
 
+def test_an_exact_budget_does_not_launch_the_chunk_review(tmp_path, monkeypatch):
+    cfg, feat = _project(tmp_path)
+    ag = Agents(monkeypatch, feat, {"src/app.py": "x = 1\ndef greet(name):\n    return name\n"}, [[]])
+    res = flow.do_implement_chunk(cfg, feat, "rid", NS(name="fake"), chunk=1, budget=1.0)
+    assert ag.budgets == [1.0]                 # implement only; review never starts
+    assert ag.kinds == []
+    assert res.ok is False and res.error_kind == "budget" and "chunk review" in res.error
+
+
 def test_tier_2_reviews_and_parks_the_chunk_for_a_person(tmp_path, monkeypatch):
     cfg, feat = _project(tmp_path)
     ag = Agents(monkeypatch, feat, {"src/auth/login.py": "def login(): ...\n"}, [[]])

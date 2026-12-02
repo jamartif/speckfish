@@ -139,6 +139,25 @@ def test_reconcile_gets_what_the_implementation_did_not_spend(tmp_path, monkeypa
     assert res.ok is False                       # this fake reconcile deliberately ticks nothing
 
 
+def test_an_exact_budget_does_not_launch_reconcile(tmp_path, monkeypatch):
+    feat = _feature(tmp_path)
+    reconciled = []
+
+    def do_skill(cfg, skill, args, rid, h, stream, dry, feature=None, step_name=None, budget=None):
+        return StepResult(step=step_name, kind="implement", ok=False, exit_code=0, duration_s=1.0,
+                          error="implement finished without ticking a single task in tasks.md", cost=2.0)
+
+    def run_step(*args, **k):
+        reconciled.append(1)
+        raise AssertionError("reconcile must not run with no budget left")
+
+    monkeypatch.setattr(S, "do_skill", do_skill)
+    monkeypatch.setattr(flow, "run_step", run_step)
+    res = flow.do_implement_chunk(_cfg(tmp_path), feat, "rid", NS(name="fake"), chunk=2, budget=2.0)
+    assert reconciled == []
+    assert res.ok is False and res.error_kind == "budget" and "before reconcile" in res.error
+
+
 def test_code_written_but_not_ticked_is_reconciled(tmp_path, monkeypatch):
     """What happened on the real run: the agent did part of the work and left the boxes alone."""
     feat = _feature(tmp_path)
