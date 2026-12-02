@@ -27,7 +27,7 @@ from pathlib import Path
 
 from . import proctree
 from .config import set_verify_consent, verify_env
-from .store import write_json_atomic, write_text_atomic
+from .store import secure_dir, secure_file, write_json_atomic, write_text_atomic
 
 PROVEN, PASSING, VACUOUS, FAILING, NOT_RUN = "proven", "passing", "vacuous", "failing", "not-run"
 # the agent changed (or added) a task's `check:` during the chunk: a check it rewrote proves nothing
@@ -241,7 +241,7 @@ def _safe(task_id: str) -> str:
 
 def evidence_dir(runs_dir: Path, rid: str, feature: str) -> Path:
     d = Path(runs_dir) / rid / "artifacts" / f"verify-{feature}"
-    d.mkdir(parents=True, exist_ok=True)
+    secure_dir(d)
     return d
 
 
@@ -250,6 +250,7 @@ def write_log(folder: Path, task_id: str, phase: str, res: CheckResult) -> Path:
     path = Path(folder) / f"{_safe(task_id)}.{phase}.log"
     head = f"$ {res.cmd}\n[{res.summary}; {res.duration_s:.1f}s]\n\n"
     write_text_atomic(path, head + res.output)
+    secure_file(path)
     return path
 
 
@@ -266,6 +267,7 @@ def write_entries(folder: Path, feature: str, entries: dict[str, dict], extra: d
         counts[e["state"]] = counts.get(e["state"], 0) + 1
     path = Path(folder) / "verify.json"
     write_json_atomic(path, {"feature": feature, "counts": counts, "tasks": entries, **(extra or {})})
+    secure_file(path)
     return path
 
 
@@ -334,6 +336,7 @@ def render_markdown(feature: str, tasks: list[dict], entries: dict[str, dict], m
 def write_markdown(folder: Path, text: str) -> Path:
     path = Path(folder) / "verification.md"
     write_text_atomic(path, text)
+    secure_file(path)
     return path
 
 

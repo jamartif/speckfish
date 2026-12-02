@@ -19,7 +19,7 @@ from dataclasses import dataclass
 from datetime import date
 from pathlib import Path
 
-from .store import file_lock, write_text_atomic
+from .store import file_lock, write_bytes_atomic, write_text_atomic
 
 QUEUE = "decision-queue.md"
 BLOCKING, REVIEW_AFTER = "blocking", "review-after"
@@ -189,22 +189,27 @@ def snapshot(root: Path) -> dict[Path, bytes]:
     return out
 
 
-def restore_changed(root: Path, before: dict[Path, bytes]) -> list[str]:
-    """Put back every queue an agent step edited, created or deleted; return their paths (empty: untouched)."""
+def restore_changed(root: Path, before: dict[Path, bytes]) -> tuple[list[str], list[str]]:
+    """Put queues back atomically; return (restored paths, paths that failed)."""
     now = snapshot(root)
     changed = []
+    failures = []
     for p in sorted(set(before) | set(now)):
         if before.get(p) == now.get(p):
             continue
         changed.append(p.as_posix())
         try:
             if p in before:
-                p.write_bytes(before[p])
+                write_bytes_atomic(p, before[p])
+                if not p.exists() or p.read_bytes() != before[p]:
+                    failures.append(p.as_posix())
             else:
                 p.unlink()
+                if p.exists():
+                    failures.append(p.as_posix())
         except OSError:
-            pass
-    return changed
+            failures.append(p.as_posix())
+    return changed, failures
 
 
 __all__ = ["APPROVED", "BLOCKING", "QUEUE", "REJECTED", "REVIEW_AFTER", "Entry", "add", "decide", "find_open",

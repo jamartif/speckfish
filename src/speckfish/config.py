@@ -11,7 +11,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from .store import read_json_cached, write_json_atomic
+from .store import read_json_cached, secure_dir, secure_file, write_json_atomic
 
 STATE_DIR = ".speckfish"
 
@@ -271,6 +271,23 @@ class Config:
                                  f"the defaults)") from e
             if not isinstance(data, dict):
                 raise SystemExit(f"{p} must contain a JSON object, not {type(data).__name__}")
+            def bad(key: str, expected: str) -> SystemExit:
+                return SystemExit(f"{p}: `{key}` must be {expected}")
+            schema = data.get("schema", 1)
+            if isinstance(schema, bool) or not isinstance(schema, int) or schema < 1:
+                raise bad("schema", "an integer of at least 1")
+            for key in ("harness", "egm_root", "specify", "model", "profile", "language", "fallback",
+                        "permissions", "env_allowlist", "require_tools", "skip_tools", "risk_paths"):
+                if key in data and not isinstance(data[key], str):
+                    raise bad(key, "a string")
+            if "fullscreen" in data and not isinstance(data["fullscreen"], bool):
+                raise bad("fullscreen", "true or false")
+            if "keep_runs" in data and (isinstance(data["keep_runs"], bool)
+                                        or not isinstance(data["keep_runs"], int) or data["keep_runs"] < 0):
+                raise bad("keep_runs", "a non-negative integer")
+            for key in ("timeouts", "budgets"):
+                if key in data and not isinstance(data[key], dict):
+                    raise bad(key, "an object")
             # configs written by older builds stored every default, so a better timeout default
             # could never reach an existing project: drop that block once and migrate
             if int(data.get("schema") or 1) < cls.SCHEMA:
@@ -332,7 +349,7 @@ class Config:
 
     def save(self) -> Path:
         p = self.path(self.root)
-        p.parent.mkdir(parents=True, exist_ok=True)
+        secure_dir(p.parent)
         data = asdict(self)
         data.pop("root", None)
         data.pop("egm_root_from_env", None)
@@ -362,6 +379,7 @@ class Config:
         if data.get("budgets") == DEFAULTS["budgets"]:
             data.pop("budgets", None)
         write_json_atomic(p, data)
+        secure_file(p)
         return p
 
     # ---------- working paths ----------

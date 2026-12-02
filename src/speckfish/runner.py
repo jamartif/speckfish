@@ -20,7 +20,7 @@ from . import decisions, proctree
 from .config import Config, agent_env, env_number, is_windows, norm
 from .harnesses import CopilotPolicyError, Harness, StepInvocation, copilot_allowed
 from .registry import missing_output
-from .store import file_lock, read_json_retry, write_json_atomic
+from .store import file_lock, read_json_retry, secure_dir, secure_file, write_json_atomic
 from .workspace import _git_dirty, feature_dir, git_snapshot, task_progress  # noqa: F401  (re-exported)
 
 
@@ -85,12 +85,13 @@ def new_run_id(cfg: Config | None = None) -> str:
     base = datetime.now().strftime("%Y%m%d-%H%M%S")
     if cfg is None:
         return base
-    cfg.runs_dir.mkdir(parents=True, exist_ok=True)
+    secure_dir(cfg.runs_dir)
     n = 1
     while True:
         rid = base if n == 1 else f"{base}-{n}"
         try:
             (cfg.runs_dir / rid).mkdir()
+            secure_dir(cfg.runs_dir / rid)
             return rid
         except FileExistsError:
             n += 1
@@ -98,8 +99,8 @@ def new_run_id(cfg: Config | None = None) -> str:
 
 def run_dir_for(cfg: Config, run_id: str) -> Path:
     d = cfg.runs_dir / run_id
-    (d / "artifacts").mkdir(parents=True, exist_ok=True)
-    (d / "logs").mkdir(parents=True, exist_ok=True)
+    secure_dir(d / "artifacts")
+    secure_dir(d / "logs")
     return d
 
 
@@ -188,6 +189,7 @@ def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
     out_chunks: list[str] = []
     err_chunks: list[str] = []
     log = log_path.open("w", encoding="utf-8")
+    secure_file(log_path)
     log.write("$ " + " ".join(inv.argv) + "\n\n")
     stdin_text = getattr(inv, "stdin", None)
     if stdin_text is not None:
@@ -768,8 +770,12 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
         else:
             res.error = (f"the agent wrote nothing for {idle_limit}s yet stayed alive; stopped it and "
                          f"kept what it had already written")
-    touched = decisions.restore_changed(Path(cwd), queues)
-    if touched:
+    touched, restore_failures = decisions.restore_changed(Path(cwd), queues)
+    if restore_failures:
+        res.ok = False
+        res.error = ("the agent edited the decision queue and could not restore: "
+                     + ", ".join(restore_failures))
+    elif touched:
         res.ok = False
         res.error = ("the agent edited the decision queue (" + ", ".join(Path(t).parent.name + "/" + Path(t).name
                                                                         for t in touched)

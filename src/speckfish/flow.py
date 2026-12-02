@@ -624,7 +624,7 @@ def _review_chunk(cfg: Config, feature: Path, rid: str, harness, res: StepResult
     folder = cfg.runs_dir / rid / "artifacts" / f"chunks-{name}"
     folder.mkdir(parents=True, exist_ok=True)
     n = _chunk_number(folder)
-    scope = f"{name}/chunk-{n}"
+    scope = f"{name}/{rid}/chunk-{n}"
     where = f"{' '.join(ids)} [{scope}]"
     notes = [f"risk {risk.tier}"]
     egm = cfg.egm_path()

@@ -47,6 +47,28 @@ def write_json_atomic(path: Path, data: object, **dumps: Any) -> None:
             tmp.unlink()
 
 
+def secure_dir(path: Path) -> Path:
+    """Make a private directory on POSIX; on Windows ACLs are the platform's equivalent."""
+    path = Path(path)
+    path.mkdir(parents=True, exist_ok=True, mode=0o700)
+    if os.name != "nt":
+        for candidate in (path, *path.parents):
+            with contextlib.suppress(OSError):
+                os.chmod(candidate, 0o700)
+            if candidate.name == ".speckfish":
+                break
+    return path
+
+
+def secure_file(path: Path) -> Path:
+    """Make a private file on POSIX; Windows uses its owner ACL rather than POSIX mode bits."""
+    path = Path(path)
+    if os.name != "nt" and path.exists():
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)
+    return path
+
+
 def write_text_atomic(path: Path, text: str) -> None:
     path = Path(path)
     path.parent.mkdir(parents=True, exist_ok=True)
