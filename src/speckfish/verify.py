@@ -25,6 +25,8 @@ from . import proctree
 from .store import write_json_atomic, write_text_atomic
 
 PROVEN, PASSING, VACUOUS, FAILING, NOT_RUN = "proven", "passing", "vacuous", "failing", "not-run"
+# the agent changed (or added) a task's `check:` during the chunk: a check it rewrote proves nothing
+CHECK_CHANGED = "check-changed"
 COUNTS_AS_DONE = (PROVEN, PASSING, VACUOUS)       # vacuous counts, with a warning (a failure under --strict)
 DEFAULT_TIMEOUT = 300
 _MAX_OUTPUT = 200_000
@@ -85,6 +87,11 @@ def run_check(cmd: str, cwd: Path | str, timeout: float = DEFAULT_TIMEOUT, echo:
     except OSError as exc:
         proctree.kill_tree(proc, job)
         return CheckResult(cmd, False, error=f"could not read its output: {exc}", duration_s=time.monotonic() - t0)
+    except BaseException:
+        # Ctrl+C (or anything else) while a check runs: on POSIX the check has its own session, so the
+        # terminal's SIGINT never reaches it. Stop the whole tree before letting the interrupt through.
+        proctree.kill_tree(proc, job)
+        raise
     finally:
         if job is not None:
             job.close()
@@ -178,7 +185,7 @@ def render_markdown(feature: str, tasks: list[dict], entries: dict[str, dict], m
     lines = [f"# Verification: {feature}", "",
              "Each ticked task's `check:` was run by speckfish itself (no agent).", "",
              "| State | Tasks |", "|---|---|"]
-    for state in (PROVEN, PASSING, VACUOUS, FAILING, NOT_RUN):
+    for state in (PROVEN, PASSING, VACUOUS, FAILING, CHECK_CHANGED, NOT_RUN):
         lines.append(f"| {state} | {counts.get(state, 0)} |")
     lines += ["", "## Tasks", "", "| Task | State | Check | Log |", "|---|---|---|---|"]
     for t in tasks:
@@ -188,7 +195,7 @@ def render_markdown(feature: str, tasks: list[dict], entries: dict[str, dict], m
         log = (found.get("after") or {}).get("log", "")
         check = f"`{found['check']}`" if found.get("check") else ""
         lines.append(f"| {t['id']} | {found['state']} | {check} | {log} |")
-    bad = [t["id"] for t in tasks if entries.get(t["id"], {}).get("state") == FAILING]
+    bad = [t["id"] for t in tasks if entries.get(t["id"], {}).get("state") in (FAILING, CHECK_CHANGED)]
     vac = [t["id"] for t in tasks if entries.get(t["id"], {}).get("state") == VACUOUS]
     notrun = [t["id"] for t in tasks if entries.get(t["id"], {}).get("state") == NOT_RUN]
     if bad:
@@ -214,6 +221,7 @@ def write_markdown(folder: Path, text: str) -> Path:
 
 
 __all__ = [
+    "CHECK_CHANGED",
     "FAILING",
     "NOT_RUN",
     "PASSING",

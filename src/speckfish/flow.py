@@ -379,19 +379,34 @@ def _measure(cfg: Config, tasks: list[dict], phase: str, folder) -> dict:
     return out
 
 
-def _verify_chunk(cfg: Config, feature: Path, rid: str, ids: list[str], before: dict) -> tuple[list[str], str]:
-    """After a chunk: run the checks of its ticked tasks, untick the ones that fail. (unticked ids, note)."""
+def _verify_chunk(cfg: Config, feature: Path, rid: str, ids: list[str], before: dict,
+                  checks: dict[str, str | None]) -> tuple[list[str], str]:
+    """After a chunk: run the checks of its ticked tasks, untick the ones that fail. (unticked ids, note).
+
+    `checks` is each task's `check:` as it was BEFORE the agent ran. The command run now is that one, never
+    what tasks.md says after the agent: an agent that rewrites `pytest ...` into `true` (or adds a check of
+    its own) gets `check-changed`, which fails, instead of a green it wrote itself.
+    """
     tasks_md = feature / "tasks.md"
-    done = [t for t in parse_tasks(tasks_md) if t["id"] in ids and t["done"] and t.get("check")]
-    if not done:
+    now = {t["id"]: t for t in parse_tasks(tasks_md)}
+    lost = [i for i in ids if i not in now]           # a task with no T-number whose text the agent changed
+    done = [now[i] for i in ids if i in now and now[i]["done"] and (now[i].get("check") or checks.get(i))]
+    if not done and not lost:
         return [], ""
     folder = V.evidence_dir(cfg.runs_dir, rid, feature.name)
-    after = _measure(cfg, done, "after", folder)
     strict = bool(getattr(cfg, "verify_strict", False))
     failed, notes = [], []
     for t in done:
-        state = V.classify(t["check"], before.get(t["id"]), after.get(t["id"]))
-        V.record_entry(folder, feature.name, t, state, before.get(t["id"]), after.get(t["id"]))
+        original = checks.get(t["id"])
+        if (t.get("check") or None) != original:
+            state, after = V.CHECK_CHANGED, None
+            print(f"verify: {t['id']} check changed during the chunk: {original!r} -> {t.get('check')!r}",
+                  file=sys.stderr, flush=True)
+            V.record_entry(folder, feature.name, {**t, "check": original}, state, before.get(t["id"]), None)
+        else:
+            after = _measure(cfg, [t], "after", folder).get(t["id"])
+            state = V.classify(original, before.get(t["id"]), after)
+            V.record_entry(folder, feature.name, t, state, before.get(t["id"]), after)
         if not V.counts_as_done(state, strict):
             failed.append(t["id"])
         if state == V.VACUOUS:
@@ -400,8 +415,13 @@ def _verify_chunk(cfg: Config, feature: Path, rid: str, ids: list[str], before: 
         notes.append(f"{t['id']} {state}")
     if failed:
         set_task_marks(tasks_md, {i: False for i in failed})
-    note = "  [verify: " + ", ".join(notes) + (f"; unticked {', '.join(failed)}" if failed else "") + "]"
-    return failed, note
+    parts = [", ".join(notes)] if notes else []
+    if failed:
+        parts.append(f"unticked {', '.join(failed)}")
+    if lost:
+        parts.append("not found after the agent (a task without a T-number whose text changed, not verified): "
+                     + ", ".join(i.lstrip("~")[:40] for i in lost))
+    return failed, "  [verify: " + "; ".join(parts) + "]"
 
 
 def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
@@ -435,6 +455,7 @@ def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int =
     ids = [t["id"] for t in tasks]
     verify_on = bool(getattr(cfg, "verify", False)) and not dry_run
     before: dict = {}
+    checks = {t["id"]: t.get("check") for t in tasks}      # frozen now: the agent may edit tasks.md
     if verify_on:                       # the red measurement: what each check says before the agent starts
         before = _measure(cfg, tasks, "before", V.evidence_dir(cfg.runs_dir, rid, name))
     res = S.do_skill(cfg, "implement", chunk_args(tasks), rid, harness, stream, dry_run,
@@ -470,7 +491,7 @@ def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int =
     unticked_by_verify: list[str] = []
     verify_note = ""
     if verify_on:
-        unticked_by_verify, verify_note = _verify_chunk(cfg, feature, rid, ids, before)
+        unticked_by_verify, verify_note = _verify_chunk(cfg, feature, rid, ids, before, checks)
         left = _unticked(feature, ids)
     ticked = len(ids) - len(left)
     res.tasks_done, res.tasks_total = count_tasks(feature / "tasks.md")
@@ -642,6 +663,12 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
             out["switched"].append(f"implement: {switched}")
         budget.add(res)
         new_blocked = blocked_ids(res.blocked) & set(res.sent_ids)  # an id it made up, or was not given, is not skipped
+        if res.blocked and not res.sent_ids:
+            # a result that never went through do_implement_chunk (the agent did not start, no harness...):
+            # the BLOCKED lines cannot be tied to tasks, so they are not parked. Say it instead of losing them.
+            print("warning: the agent reported BLOCKED but the chunk's task ids are unknown (the step did not run "
+                  "normally); those tasks will be sent again: " + "; ".join(res.blocked)[:300],
+                  file=sys.stderr, flush=True)
         blocked |= new_blocked
         if not dry_run:
             for reason in res.blocked:

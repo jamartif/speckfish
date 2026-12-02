@@ -40,8 +40,13 @@ def valid_model(name: str) -> bool:
     return bool(_MODEL_OK.fullmatch(name or ""))
 
 
-def _consent_file() -> Path:
-    return Path(os.environ.get("SPECKFISH_HOME") or (Path.home() / ".speckfish")) / "unsafe.json"
+def _consent_file(kind: str = "unsafe") -> Path:
+    return Path(os.environ.get("SPECKFISH_HOME") or (Path.home() / ".speckfish")) / f"{kind}.json"
+
+
+def _accepted(kind: str, root: Path) -> bool:
+    data = read_json_cached(_consent_file(kind))
+    return isinstance(data, dict) and str(Path(root).resolve()) in (data.get("projects") or {})
 
 
 def unsafe_accepted(root: Path) -> bool:
@@ -50,12 +55,23 @@ def unsafe_accepted(root: Path) -> bool:
     Kept in the user's own folder, never in the repository: `.speckfish/config.json` travels with a clone, and
     consent that arrives with the code is not consent.
     """
-    data = read_json_cached(_consent_file())
-    return isinstance(data, dict) and str(Path(root).resolve()) in (data.get("projects") or {})
+    return _accepted("unsafe", root)
 
 
-def set_unsafe_consent(root: Path, accepted: bool) -> None:
-    path = _consent_file()
+def verify_accepted(root: Path) -> bool:
+    """Has the person accepted that speckfish runs this project's `check:` commands (outside any sandbox)?
+
+    Same rule as `unsafe`: the commands come from tasks.md, so a repository cannot switch this on for itself.
+    """
+    return _accepted("verify", root)
+
+
+def set_verify_consent(root: Path, accepted: bool) -> None:
+    set_unsafe_consent(root, accepted, kind="verify")
+
+
+def set_unsafe_consent(root: Path, accepted: bool, kind: str = "unsafe") -> None:
+    path = _consent_file(kind)
     data = read_json_cached(path)
     projects = dict(data.get("projects") or {}) if isinstance(data, dict) else {}
     key = str(Path(root).resolve())
@@ -113,7 +129,8 @@ class Config:
     unsafe: bool = False          # allow an agent that runs with no sandbox (codex): from ~/.speckfish, --unsafe or env
     unsafe_in_repo: bool = field(default=False, repr=False)         # runtime only: the repo's config asked for it
     keep_runs: int = 50           # old run folders deleted after each command (0 = never)
-    verify: bool = False          # implement runs each task's `check:` itself and unticks the ones that fail
+    verify: bool = False          # implement runs each task's `check:` itself: from ~/.speckfish or --verify, never the repo
+    verify_in_repo: bool = field(default=False, repr=False)         # runtime only: the repo's config asked for it
     verify_timeout: int = 300     # seconds one `check:` command may run before it counts as failing
     verify_strict: bool = field(default=False, repr=False)          # runtime only (`--strict`): vacuous checks fail
     review_chunks: bool = field(default=False, repr=False)          # runtime only (`--review-chunks`): review each chunk
@@ -159,8 +176,7 @@ class Config:
                 cfg.model = ""                                       # a repo cannot slip an option in here
             if isinstance(data.get("keep_runs"), int) and data["keep_runs"] >= 0:
                 cfg.keep_runs = data["keep_runs"]
-            if isinstance(data.get("verify"), bool):
-                cfg.verify = data["verify"]
+            cfg.verify_in_repo = data.get("verify") is True           # read, never obeyed (it runs tasks.md)
             if isinstance(data.get("verify_timeout"), int) and not isinstance(data["verify_timeout"], bool) \
                     and data["verify_timeout"] > 0:
                 cfg.verify_timeout = data["verify_timeout"]
@@ -170,6 +186,7 @@ class Config:
                     merged.update(data[k] or {})
                     setattr(cfg, k, merged)
         cfg.unsafe = unsafe_accepted(root)
+        cfg.verify = verify_accepted(root)
         env_h = os.environ.get("SPECKFISH_HARNESS")
         if env_h:
             cfg.harness = env_h
@@ -189,6 +206,8 @@ class Config:
         data.pop("egm_root_from_env", None)
         data.pop("unsafe", None)                 # consent lives in ~/.speckfish, not in a file that gets cloned
         data.pop("unsafe_in_repo", None)
+        data.pop("verify", None)                 # consent, like unsafe: ~/.speckfish/verify.json
+        data.pop("verify_in_repo", None)
         data.pop("verify_strict", None)
         data.pop("review_chunks", None)
         data["schema"] = self.SCHEMA

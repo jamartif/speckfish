@@ -353,8 +353,8 @@ speckfish runs these itself (no agent), from the project root, and classifies ea
 | `failing` | non-zero exit, timeout or a command that does not exist | no: the box is unticked |
 | `not-run` | the task has no check | not verified |
 
-- `speckfish implement --verify` (also `go --implement --verify`, or `config verify=true`) measures the checks before a chunk and after it, and unticks only the checkbox of a ticked task whose check fails; the loop sends it again and the usual stall detection stops it if nothing advances. It is opt-in because it runs commands written in `tasks.md`: each one is printed before it runs. `config verify_timeout=<seconds>` (default 300) bounds each command.
-- `speckfish verify [--feature X] [--strict]` runs the checks of every ticked task and writes `verification.md` and `verify.json` under `.speckfish/runs/<id>/artifacts/verify-<feature>/`, with one log per task, the `[MANUAL]` and `not-run` tasks and a traceability report (spec ids `FR-xxx`, `SC-xxx`, `User Story N` against the ids the tasks cite; it never blocks). It does not edit `tasks.md`. Exit `0` when nothing failed, `1` when a check failed (or was vacuous with `--strict`), `2` without a `tasks.md`.
+- `speckfish implement --verify` (also `go --implement --verify`, or `config verify=true`) measures the checks before a chunk and after it, and unticks only the checkbox of a ticked task whose check fails; the loop sends it again and the usual stall detection stops it if nothing advances. The command run after the chunk is the one `tasks.md` had **before** the agent started: a check the agent rewrote or added during the chunk is `check-changed`, which fails. It is opt-in because it runs commands written in `tasks.md`, outside the agent's sandbox: each one is printed before it runs, and `config verify=true` is stored in `~/.speckfish/verify.json`, never in the repository (a `verify` key in a cloned `.speckfish/config.json` is ignored, with a note). `config verify_timeout=<seconds>` (default 300) bounds each command.
+- `speckfish verify [--feature X] [--strict] [--yes]` asks before running anything (it lists the commands); without a terminal it needs `--yes`, or `config verify=true` for the project. It runs the checks of every ticked task and writes `verification.md` and `verify.json` under `.speckfish/runs/<id>/artifacts/verify-<feature>/`, with one log per task, the `[MANUAL]` and `not-run` tasks and a traceability report (spec ids `FR-xxx`, `SC-xxx`, `User Story N` against the ids the tasks cite; it never blocks). It does not edit `tasks.md`. Exit `0` when nothing failed, `1` when a check failed (or was vacuous with `--strict`), `2` without a `tasks.md`.
 
 ### Risk, decided by the change
 
@@ -519,7 +519,7 @@ Global flags accepted by every command (before or after the subcommand):
 | Command | Options | What it does |
 |---|---|---|
 | `implement` | `--feature` · `--yes` · `--verify` · `--strict` · `--review-chunks` | writes code and tests (one feature, gated on purpose); with `--verify` runs each task's `check:` and unticks the ones that fail; with `--review-chunks` reviews each chunk's diff by risk tier |
-| `verify` | `--feature` · `--strict` | runs the `check:` of every ticked task, writes `verification.md` + `verify.json` (exit 0 clean, 1 failing, 2 no `tasks.md`) |
+| `verify` | `--feature` · `--strict` · `--yes` | runs the `check:` of every ticked task, writes `verification.md` + `verify.json` (exit 0 clean, 1 failing, 2 no `tasks.md`) |
 | `decide <Qn>` | `--approve` · `--reject` · `[note]` · `--feature` | closes an entry of the decision queue with your decision, note and the date |
 | `findings` | `--feature` · `--stats` · `outcome <id> <outcome>` | the findings ledger: list, noise statistics, close a finding as `fixed`, `false`, `intentional` or `irrelevant` |
 | `risk` | `--base REF` · `--json` | risk tier (0 docs, 1 code, 2 sensitive) of the change, with the paths that raise it; deterministic, no agent |
@@ -1027,7 +1027,7 @@ $ speckfish review --interactive
 | `env_allowlist` | — | `NAME,PREFIX_*`: the only variables the agent inherits (plus what it needs to start and its provider's) |
 | `keep_runs` | `50` | old run folders deleted after each command (`0` = never); a run `status` or `report` still needs is kept |
 | `fullscreen` | `true` | the console takes the whole terminal |
-| `verify` | `false` | `implement` runs each task's `check:` and unticks the tasks whose check fails (same as `--verify`) |
+| `verify` | `false` | `implement` runs each task's `check:` and unticks the tasks whose check fails (same as `--verify`). Stored in `~/.speckfish/verify.json` for this project, not in the repository |
 | `verify_timeout` | `300` | seconds a `check:` command may run before it counts as failing |
 | `risk_paths` | — | comma list of extra path patterns (`src/legacy/*,ledger/`) that make a change risk tier 2; it can only raise a tier |
 | `egm_root` · `specify` · `timeout.<step>` | | where EGM is, how to run Spec Kit, per-step timeouts in seconds |
