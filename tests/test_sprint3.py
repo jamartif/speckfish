@@ -243,6 +243,24 @@ def test_copilot_dry_run_shows_the_private_prompt_file(tmp_path):
     assert not (cfg.runs_dir / "rid" / "artifacts" / "plan" / "prompt.txt").exists()
 
 
+def test_budget_flags_coexist_with_each_prompt_transport(tmp_path):
+    cfg = _cfg(tmp_path)
+    prompt = "BUDGET-AND-PROMPT-" + "x" * 5_000
+
+    claude = R.run_step(cfg, ClaudeHarness(cfg), "plan", prompt, tmp_path, "claude", None,
+                        budget=3.75, dry_run=True, kind="plan")
+    argv, delivered = claude.log.split("--- prompt (stdin) ---", 1)
+    assert "--max-budget-usd" in argv and "3.75" in argv
+    assert prompt not in argv and prompt in delivered
+
+    copilot = R.run_step(cfg, CopilotHarness(cfg), "plan", prompt, tmp_path, "copilot", None,
+                         budget=45, dry_run=True, kind="plan")
+    argv, delivered = copilot.log.split("--- prompt (file:", 1)
+    assert "--max-ai-credits" in argv and "45" in argv
+    assert prompt not in argv and prompt in delivered
+    assert not (cfg.runs_dir / "copilot" / "artifacts" / "plan" / "prompt.txt").exists()
+
+
 class PromptFileHarness:
     name = "fake"
     echo_stdout = False
