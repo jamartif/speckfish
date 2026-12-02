@@ -10,6 +10,7 @@ import shutil
 import subprocess
 import sys
 import time
+from collections.abc import Iterator
 from dataclasses import dataclass, field
 from datetime import datetime
 from pathlib import Path
@@ -120,6 +121,26 @@ def _stop_and_report(proc: subprocess.Popen, job: proctree.Job | None) -> bool:
                          f"  Stop it by hand: {proctree.manual_hint(proc.pid, is_windows())}\n")
         sys.stderr.flush()
     return ok
+
+
+@contextlib.contextmanager
+def _private_prompt_file(inv: StepInvocation) -> Iterator[None]:
+    """Create a harness's prompt file for one live process, then remove it on every exit path."""
+    raw_path = getattr(inv, "prompt_file", None)
+    text = getattr(inv, "prompt_file_text", None)
+    if not raw_path or text is None:
+        yield
+        return
+    path = Path(raw_path)
+    path.parent.mkdir(parents=True, exist_ok=True)
+    path.write_text(text, encoding="utf-8")
+    with contextlib.suppress(OSError):
+        path.chmod(0o600)
+    try:
+        yield
+    finally:
+        with contextlib.suppress(OSError):
+            path.unlink()
 
 
 def execute(harness: Harness, inv: StepInvocation, step: str, cwd: Path,
@@ -672,9 +693,11 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
         if stdin:
             shown += f"\n--- prompt (stdin) ---\n{stdin}"
         elif prompt_file:
-            prompt_text = f"<could not read prompt file: {prompt_file}>"
-            with contextlib.suppress(OSError):
-                prompt_text = Path(prompt_file).read_text(encoding="utf-8")
+            prompt_text = getattr(inv, "prompt_file_text", None)
+            if prompt_text is None:
+                prompt_text = f"<could not read prompt file: {prompt_file}>"
+                with contextlib.suppress(OSError):
+                    prompt_text = Path(prompt_file).read_text(encoding="utf-8")
             shown += f"\n--- prompt (file: {prompt_file}) ---\n{prompt_text}"
         return StepResult(step=step, kind=kind, ok=True, exit_code=0, duration_s=0.0,
                           log=shown, artifact_dir=norm(artifact_dir), error="dry-run")
@@ -686,9 +709,10 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
     from . import progress as _progress
     _progress.take_last()                       # forget what an earlier step left
     stats: dict = {}
-    code, out, err, duration, timed_out, idle_closed = execute(
-        harness, inv, step, cwd, run_dir, timeout, stream, progress, label=label,
-        env_allowlist=cfg.env_allowlist, stats=stats)
+    with _private_prompt_file(inv):
+        code, out, err, duration, timed_out, idle_closed = execute(
+            harness, inv, step, cwd, run_dir, timeout, stream, progress, label=label,
+            env_allowlist=cfg.env_allowlist, stats=stats)
     activity = _progress.take_last()
     idle_limit = int(env_number("SPECKFISH_IDLE_SECONDS", 600))
     if idle_closed and not timed_out:

@@ -105,7 +105,7 @@ def test_copilot_argv(tmp_path):
     assert "-p" in a and "--agent" in a and "--allow-all-tools" in a
     assert "--max-ai-credits" in a and "--output-format" in a
     assert inv.prompt_file and prompt not in a
-    assert Path(inv.prompt_file).read_text(encoding="utf-8") == prompt
+    assert inv.prompt_file_text == prompt and not Path(inv.prompt_file).exists()
     assert not inv.schema_supported
 
 

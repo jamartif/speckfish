@@ -191,10 +191,8 @@ def test_copilot_takes_a_long_prompt_from_a_private_file(tmp_path):
     assert inv.stdin is None and inv.prompt_file
     assert not any("COPILOT-FILE-PROMPT" in arg for arg in inv.argv)
     assert inv.prompt_file in inv.argv[inv.argv.index("-p") + 1]
-    prompt_file = Path(inv.prompt_file)
-    assert prompt_file.read_text(encoding="utf-8") == secret
-    if os.name != "nt":
-        assert stat.S_IMODE(prompt_file.stat().st_mode) == 0o600
+    assert inv.prompt_file_text == secret
+    assert not Path(inv.prompt_file).exists()       # build is side-effect free; the runner owns its lifetime
 
 
 def test_the_interactive_form_still_passes_the_prompt_as_an_argument(tmp_path):
@@ -242,6 +240,59 @@ def test_copilot_dry_run_shows_the_private_prompt_file(tmp_path):
                      dry_run=True, kind="plan")
     assert "--- prompt (file:" in res.log and prompt in res.log
     assert prompt not in res.log.split("--- prompt (file:")[0]
+    assert not (cfg.runs_dir / "rid" / "artifacts" / "plan" / "prompt.txt").exists()
+
+
+class PromptFileHarness:
+    name = "fake"
+    echo_stdout = False
+
+    def __init__(self, script: str):
+        self.script = script
+        self.path: Path | None = None
+
+    def build(self, *, prompt, artifact_dir, **kw):
+        self.path = Path(artifact_dir) / "prompt.txt"
+        return H.StepInvocation(argv=[sys.executable, "-c", self.script], prompt_file=str(self.path),
+                                prompt_file_text=prompt)
+
+    def parse_output(self, stdout, stderr, exit_code):
+        return {"raw_tail": stdout[-500:]}
+
+
+def test_a_prompt_file_is_removed_after_a_successful_step(tmp_path):
+    cfg = _cfg(tmp_path)
+    h = PromptFileHarness("print('ok')")
+    res = R.run_step(cfg, h, "plan", "PRIVATE-PROMPT", tmp_path, "rid", None,
+                     stream=False, progress=False, kind="plan")
+    assert res.ok and h.path is not None and not h.path.exists()
+
+
+def test_a_prompt_file_is_removed_after_a_failed_step(tmp_path):
+    cfg = _cfg(tmp_path)
+    h = PromptFileHarness("raise SystemExit(7)")
+    res = R.run_step(cfg, h, "plan", "PRIVATE-PROMPT", tmp_path, "rid", None,
+                     stream=False, progress=False, kind="plan")
+    assert res.ok is False and res.exit_code == 7
+    assert h.path is not None and not h.path.exists()
+
+
+def test_a_prompt_file_is_removed_after_cancellation(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    h = PromptFileHarness("print('never reached')")
+
+    def cancel(harness, inv, *args, **kwargs):
+        path = Path(inv.prompt_file)
+        assert path.read_text(encoding="utf-8") == "PRIVATE-PROMPT"
+        if os.name != "nt":
+            assert stat.S_IMODE(path.stat().st_mode) == 0o600
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(R, "execute", cancel)
+    with pytest.raises(KeyboardInterrupt):
+        R.run_step(cfg, h, "plan", "PRIVATE-PROMPT", tmp_path, "rid", None,
+                   stream=False, progress=False, kind="plan")
+    assert h.path is not None and not h.path.exists()
 
 
 # ---------------- S6: @file stays inside the project ----------------
