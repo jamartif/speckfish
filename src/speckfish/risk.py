@@ -188,10 +188,59 @@ def _head(root: Path) -> str | None:
     return out.strip() if out else None
 
 
-def _show(root: Path, ref: str | None, path: str) -> str:
+def _git_bytes(root: Path, *args: str) -> bytes | None:
+    from .config import find_git
+    try:
+        p = sp.run([find_git(), *args], cwd=str(root), capture_output=True, timeout=60)
+    except (OSError, sp.SubprocessError, SystemExit):
+        return None
+    return p.stdout if p.returncode == 0 else None
+
+
+def _git_blob_hash(root: Path, ref: str, path: str) -> tuple[str, int]:
+    """Stream a historical blob to a hash; never materialize a large blob in memory."""
+    from .config import find_git
+    spec = f"{ref}:{path}"
+    size_text = _git(root, "cat-file", "-s", spec)
+    try:
+        size = int((size_text or "").strip())
+    except ValueError:
+        return "", 0
+    digest = hashlib.sha256()
+    try:
+        proc = sp.Popen([find_git(), "cat-file", "blob", spec], cwd=str(root), stdout=sp.PIPE,
+                        stderr=sp.DEVNULL)
+        stdout = proc.stdout
+        if stdout is None:
+            return "", size
+        while chunk := stdout.read(65536):
+            digest.update(chunk)
+        proc.wait(timeout=60)
+        if proc.returncode != 0:
+            return "", size
+    except (OSError, sp.SubprocessError, SystemExit):
+        return "", size
+    return digest.hexdigest(), size
+
+
+def _show_file(root: Path, ref: str | None, path: str) -> FileContent:
     if not ref:
-        return ""
-    return _git(root, "show", f"{ref}:{path}") or ""
+        return FileContent("", "absent")
+    size_text = _git(root, "cat-file", "-s", f"{ref}:{path}")
+    try:
+        size = int((size_text or "").strip())
+    except ValueError:
+        return FileContent("", "absent")
+    if size > _MAX_FILE:
+        digest, _ = _git_blob_hash(root, ref, path)
+        return FileContent("<large file>", "large", digest, size)
+    data = _git_bytes(root, "show", f"{ref}:{path}")
+    if data is None:
+        return FileContent("", "absent")
+    digest = hashlib.sha256(data).hexdigest()
+    if b"\0" in data[:8000]:
+        return FileContent("<binary file>", "binary", digest, len(data))
+    return FileContent(data.decode("utf-8", errors="replace"), "regular", digest, len(data))
 
 
 def _safe_path(root: Path, path: str) -> Path | None:
@@ -229,7 +278,14 @@ def _read(root: Path, path: str) -> FileContent:
     if not stat.S_ISREG(st.st_mode):
         return FileContent("<not a regular file>", "invalid", "", st.st_size)
     if st.st_size > _MAX_FILE:
-        return FileContent("<large file>", "large", "", st.st_size)
+        try:
+            hasher = hashlib.sha256()
+            with candidate.open("rb") as fh:
+                while chunk := fh.read(65536):
+                    hasher.update(chunk)
+            return FileContent("<large file>", "large", hasher.hexdigest(), st.st_size)
+        except OSError:
+            return FileContent("", "invalid", "", st.st_size)
     try:
         data = candidate.read_bytes()
     except OSError:
@@ -290,18 +346,26 @@ def _unified(path: str, old: str, new: str) -> tuple[str, list[str]]:
     return text, added
 
 
-def _change(path: str, old: str, new: FileContent) -> dict:
+def _change(path: str, old: FileContent, new: FileContent) -> dict:
     """Build a safe diff: symlink targets as text and sensitive content only as a hash marker."""
     why = path_reason(path)
     if new.kind == "symlink":
         return {"diff": new.text + "\n", "added": [], "kind": "symlink", "sha256": new.sha256,
                 "size": new.size, "link_target": new.link_target, "redacted": True}
     if why or new.kind in ("binary", "large", "invalid"):
-        return {"diff": f"<contenido redactado> sha256:{new.sha256}\n", "added": [],
+        return {"diff": f"<contenido redactado> kind={new.kind} size={new.size} sha256:{new.sha256}\n", "added": [],
                 "kind": new.kind, "sha256": new.sha256, "size": new.size, "redacted": True}
-    text, added = _unified(path, old, new.text)
+    text, added = _unified(path, old.text if old.kind == "regular" else "", new.text)
     return {"diff": text, "added": added, "kind": new.kind, "sha256": new.sha256, "size": new.size,
             "redacted": False}
+
+
+def _same_content(old: FileContent, new: FileContent) -> bool:
+    if old.kind == new.kind == "regular":
+        return old.text == new.text
+    if old.kind == new.kind and old.kind in ("binary", "large", "symlink"):
+        return old.sha256 == new.sha256 and old.size == new.size
+    return False
 
 
 def diff_since(base: Baseline) -> dict[str, dict] | None:
@@ -323,9 +387,9 @@ def diff_since(base: Baseline) -> dict[str, dict] | None:
         paths |= {p.strip() for p in (out or "").splitlines() if p.strip()}
     result: dict[str, dict] = {}
     for p in sorted(paths):
-        old = base.dirty[p].text if p in base.dirty else _show(root, base.head, p)
+        old = base.dirty[p] if p in base.dirty else _show_file(root, base.head, p)
         new = _read(root, p)
-        if old == new.text and new.kind == "regular":
+        if _same_content(old, new):
             continue
         result[p] = _change(p, old, new)
     return result
@@ -346,8 +410,8 @@ def diff_against(root: Path, ref: str | None) -> dict[str, dict] | None:
         paths = sorted(set(paths) | {p.strip() for p in out.splitlines() if p.strip()})
     result: dict[str, dict] = {}
     for p in paths:
-        old, new = _show(root, ref, p), _read(root, p)
-        if old == new.text and new.kind == "regular":
+        old, new = _show_file(root, ref, p), _read(root, p)
+        if _same_content(old, new):
             continue
         result[p] = _change(p, old, new)
     return result
