@@ -21,7 +21,7 @@ limit what an injected instruction can do.
 
 | Risk | Defence | Where |
 |---|---|---|
-| A read-only step (review, drift, the `--split` inventory) runs commands | The Claude adapter **denies** `Bash` and `PowerShell` for those steps (`--disallowedTools`). Checked against the real CLI: a denied tool is not even loaded for the agent, and it still writes its report. `config permissions=open` restores the old behaviour; it is stored per project in `~/.speckfish/permissions.json`, and a `permissions` in `.speckfish/config.json` is ignored | `harnesses.py`, `registry.py`, `config.py` |
+| A non-implement step runs commands | The Claude adapter **denies** `Bash` and `PowerShell` with `--disallowedTools` for `review`, `drift` and every Spec Kit step unless the person granted that exact kind. A grant is `--allow-shell kind[,kind]` for one run or `config allow_shell=...` in `~/.speckfish/shell.json`; without it the step fails with exit 3 before launching. A repository value is ignored | `execution_policy.py`, `harnesses.py`, `runner.py` |
 | A cloned repository chooses the agent, fallback or permissions | `harness`, `fallback` and `permissions` in `.speckfish/config.json` are ignored with a visible note. They are chosen with `--harness`/`--fallback`/`--permissions` for one run, or saved per project under `~/.speckfish`; `Config.save()` never writes them into the repository | `config.py`, `cli.py`, `shell.py` |
 | An agent with no sandbox | `codex` runs with sandbox and approvals off; it is **refused** until you accept it: `config unsafe=true` (kept per project in `~/.speckfish/unsafe.json`, never in the repository: an `unsafe` in `.speckfish/config.json` is ignored), `--unsafe` for one run, or `SPECKFISH_UNSAFE=1` | `harnesses.get_harness` |
 | A repository ships its own EGM plugin (`vendor/egm`, or `egm_root` in `.speckfish/config.json`) | EGM is loaded as a plugin with the agent's permissions, so it must be **trusted**: its content hash has to be in `~/.speckfish/trusted.json`. `init` records the pinned checkout it verified; `speckfish trust` records one you read. Any changed byte revokes it | `trust.py` |
@@ -29,6 +29,7 @@ limit what an injected instruction can do.
 | Secrets in the environment reach the agent | Opt-in allowlist (`config env_allowlist=NAME,PREFIX_*` or `SPECKFISH_ENV_ALLOWLIST`): the agent then gets only the basics, its own provider's variables and what you list | `config.agent_env` |
 | A `check:` command reads cloud or CI secrets | `verify` starts each check with only system basics and the names in `verify_env_allowlist`; `AWS_*`, `GITHUB_TOKEN`, `SSH_AUTH_SOCK` and provider keys are absent unless the person explicitly allows them. The list is saved in `~/.speckfish/verify-env.json`, never read from the clone. Output is capped at 200 KB and shown commands are stripped of terminal control sequences | `config.verify_env`, `verify.run_check` |
 | A repository changes the checks after they were accepted | Consent stores the hash of the exact ordered `check:` list. A changed or added check asks again; `--yes` accepts that run only and does not update the hash. An agent that edits a check outside the current chunk fails the step before measurement | `config.verify_consent`, `verify.ensure_consent`, `flow._implement_chunk` |
+| The reviewed agent changes the findings ledger or closes a finding | `.speckfish/ledger.jsonl` is snapshotted before every agent step and restored if it changed; the step fails if restoration cannot be verified. Human outcomes live in `~/.speckfish/ledger-decisions.json` (mode `0600`) and are accepted only from a confirmed TTY session. `by: human` in the repository ledger is ignored | `ledger.snapshot`, `ledger.restore_if_changed`, `cli._confirm_human_decision` |
 | `@file` sends a file you did not mean to | `@file` only reads inside the project (symlinks resolved); `--allow-outside-root` overrides it. The content is fenced with a random delimiter and labelled as data | `prompts.read_input` |
 | The prompt is visible to other users (`ps`) | Claude takes the prompt on **stdin**, not in argv | `harnesses.ClaudeHarness` |
 | Run logs hold full transcripts and end up in git | `init` adds `.speckfish/` (and `vendor/egm/`) to `.gitignore`; `doctor` warns when it is not ignored | `steps.ensure_gitignore` |
@@ -37,12 +38,14 @@ limit what an injected instruction can do.
 
 ## What it does not do
 
-- **`implement` and the Spec Kit steps (`specify`, `plan`, `tasks`, `analyze`, …) keep a shell.** Spec Kit's
-  skills run their own scripts through it, and `implement` has to build and test your code. A prompt-injected
-  agent in those steps can run commands as you.
+- **`--allow-shell` is not a sandbox.** `implement` has the shell it needs to build and test code. Other
+  Spec Kit steps require the exact-kind opt-in described above; once granted, the scripts run as your user
+  with your filesystem and network, outside an isolation layer. A native/container sandbox for those
+  scripts is future work, not something this flag pretends to provide.
 - **Copilot is limited to `implement`.** Its CLI always runs with `--allow-all-tools --allow-all-paths`,
   so `review`, `drift`, `split` and other non-implement steps reject it with exit 3; a fallback to Copilot in
-  one of those steps is rejected too. Codex is not scoped per step either.
+  one of those steps is rejected too. Codex is limited to `implement` as well; use Claude for Spec Kit and
+  read-only steps, and it is rejected as a fallback on those steps.
 - **The allow-list is not a restriction.** Verified with the real Claude CLI: `--allowedTools` only
   pre-approves; what actually removes a tool is a deny rule. Do not rely on narrowing `Bash(...)` patterns.
 - It does not inspect what the agent writes. Review the diff of `implement` like any other change.
