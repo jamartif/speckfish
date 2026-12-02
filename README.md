@@ -469,6 +469,7 @@ Global flags accepted by every command (before or after the subcommand):
 | `--model <name>` | forwarded to the agent CLI; otherwise the CLI picks its own |
 | `--json` | machine-readable output on stdout |
 | `--fallback <agent>` | if a step stops for quota or credentials, retry it once with this agent |
+| `--allow-shell kind[,kind]` | opt in a shell for exact step kinds in this run; saved per project with `config allow_shell=...` |
 | `--no-progress` / `--quiet` / `--dry-run` | silence the live line / the agent echo / run nothing, print the command |
 | `--verbose` | keep every action the agent takes on screen, not only the milestones |
 | `--unsafe` | accept an agent that runs with no sandbox (codex) for this run |
@@ -1031,6 +1032,7 @@ $ speckfish review --interactive
 | `language` | `en` | language of the generated documents |
 | `profile` | `speckit` | review criteria profile |
 | `permissions` | `scoped` | `scoped`: read-only steps (`review`, `drift`, the `--split` inventory) get no shell; `open`: every step gets every tool. Stored in `~/.speckfish/permissions.json`; a repo value is ignored |
+| `allow_shell` | — | exact step kinds allowed to use a shell for Spec Kit scripts. Stored in `~/.speckfish/shell.json`; a repo value is ignored |
 | `unsafe` | `false` | accept an agent that runs with no sandbox (codex). Saved for this project in `~/.speckfish/unsafe.json`, not in the repo: an `unsafe` inside `.speckfish/config.json` is ignored |
 | `env_allowlist` | — | `NAME,PREFIX_*`: the only variables the agent inherits (plus what it needs to start and its provider's) |
 | `keep_runs` | `50` | old run folders deleted after each command (`0` = never); a run `status` or `report` still needs is kept |
@@ -1079,9 +1081,12 @@ $ speckfish review --interactive
 speckfish runs agent CLIs that can read your repository and run commands as you, so it limits what they get
 and what reaches them. The short version (full model and CI advice in [SECURITY.md](SECURITY.md)):
 
-- **Read-only steps have no shell.** `review`, `drift` and the `--split` inventory run Claude with `Bash` and
-  `PowerShell` denied. Spec Kit steps and `implement` keep a shell: they need it. `config permissions=open`
-  turns the scoping off for you (stored in `~/.speckfish/permissions.json`); a repository's value is ignored.
+- **Shell is opt-in outside `implement`.** `review`, `drift`, `specify`, `plan`, `tasks`, `analyze` and the
+  other Spec Kit steps run Claude with `Bash` and `PowerShell` denied. A step that needs its scripts must be
+  granted with `--allow-shell kind[,kind]` for one run or `config allow_shell=...` in
+  `~/.speckfish/shell.json`; otherwise it fails with exit 3 before launching. `--allow-shell` explicitly
+  accepts execution **without a sandbox**; a repository's value is ignored. `permissions=open` is a separate
+  user-only global grant stored in `~/.speckfish/permissions.json`.
 - **Codex is opt-in** (`config unsafe=true`): it runs with no sandbox.
 - **EGM is pinned and trusted by hash.** `init` installs a verified version and trusts it; an EGM that comes
   with a repository is not loaded until you run `speckfish trust`.

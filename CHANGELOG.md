@@ -5,6 +5,11 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Shell access is opt-in per step.** No step other than `implement` gets a shell by default. Spec Kit steps
+  need an explicit `--allow-shell kind[,kind]` for one run or `speckfish config allow_shell=...` saved in
+  `~/.speckfish/shell.json`; without it they fail with exit 3 before launching the agent. Claude profiles
+  deny `Bash`/`PowerShell` outside the grant, and Codex is rejected outside `implement` (including fallback).
+  `--allow-shell` is deliberately not a sandbox.
 - **Copilot is limited to `implement`.** Its CLI always runs with `--allow-all-tools --allow-all-paths`
   and has no per-step profile. `review`, `drift`, `split` and any other non-implement step now reject it
   with exit 3 and suggest Claude or Codex; a fallback to Copilot on a read-only step fails the same way

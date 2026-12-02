@@ -115,7 +115,7 @@ def test_copilot_argv(tmp_path):
 
 def test_codex_argv(tmp_path):
     cfg = _cfg(tmp_path)
-    inv = CodexHarness(cfg).build("review", "p", tmp_path, tmp_path, None,
+    inv = CodexHarness(cfg).build("implement", "p", tmp_path, tmp_path, None,
                                   None, 60, None)
     assert "exec" in inv.argv
     assert inv.argv[-1] == "-"                       # stdin marker: the prompt is not in argv
@@ -293,7 +293,7 @@ def test_model_flag_reaches_every_harness(tmp_path):
         inv = H(cfg).build(kind, "p", tmp_path, tmp_path / "a", tmp_path / "e",
                            budget=None, timeout=60, schema=None)
         assert "--model" in inv.argv and "claude-sonnet-5-5" in inv.argv
-    inv = CodexHarness(cfg).build("review", "p", tmp_path, tmp_path / "a", tmp_path / "e",
+    inv = CodexHarness(cfg).build("implement", "p", tmp_path, tmp_path / "a", tmp_path / "e",
                                   None, 60, None)
     assert "--model" in inv.argv
 
@@ -339,6 +339,7 @@ def test_pipeline_dry_run_lists_all_steps(tmp_path, monkeypatch):
     (egm / "plugin.json").write_text('{"version": "0.0.0"}', encoding="utf-8")
     cfg = Config(root=tmp_path)
     cfg.egm_root = str(egm)
+    cfg.allowed_shell = frozenset({"specify", "plan", "tasks", "analyze"})
     (tmp_path / "specs" / "001-x").mkdir(parents=True)
     (tmp_path / "specs" / "001-x" / "spec.md").write_text("# s", encoding="utf-8")
     (tmp_path / "specs" / "001-x" / "plan.md").write_text("# p", encoding="utf-8")
@@ -575,6 +576,7 @@ def test_pipeline_with_tasks_and_analyze(tmp_path, monkeypatch):
     (egm / "plugin.json").write_text('{"version": "0"}', encoding="utf-8")
     cfg = Config(root=tmp_path)
     cfg.egm_root = str(egm)
+    cfg.allowed_shell = frozenset({"specify", "plan", "tasks", "analyze"})
     (tmp_path / "specs" / "001-x").mkdir(parents=True)
     for f in ("spec.md", "plan.md"):
         (tmp_path / "specs" / "001-x" / f).write_text("# x", encoding="utf-8")
@@ -636,6 +638,7 @@ def test_split_creates_one_spec_per_feature(tmp_path, monkeypatch):
 
     cfg = Config(root=tmp_path)
     cfg.egm_root = str(tmp_path)
+    cfg.allowed_shell = frozenset({"plan"})
     calls = []
 
     def fake_run_step(cfg_, h, step, prompt, cwd, rid, egm, **kw):
@@ -749,6 +752,7 @@ def test_plan_feature_flag_sets_active_and_names_it_in_the_prompt(tmp_path):
     (tmp_path / "vendor").mkdir()
     cfg = Config(root=tmp_path)
     cfg.egm_root = str(tmp_path)
+    cfg.allowed_shell = frozenset({"plan"})
     res = S.do_plan(cfg, "Swift 6", None, harness=ClaudeHarness(cfg), dry_run=True,
                     feature="002")
     assert "002-open-remember-repos" in res.log
@@ -982,7 +986,7 @@ def test_progress_notices_a_rate_limit():
 # ---------- codex adapter: what a real run taught us ----------
 def test_codex_bypasses_sandbox_or_it_cannot_write(tmp_path):
     cfg = _cfg(tmp_path)
-    argv = CodexHarness(cfg).build("specify", "p", tmp_path, tmp_path, None,
+    argv = CodexHarness(cfg).build("implement", "p", tmp_path, tmp_path, None,
                                    None, 60, None).argv
     assert "--dangerously-bypass-approvals-and-sandbox" in argv
 
@@ -1476,7 +1480,7 @@ def test_codex_is_told_not_to_use_apply_patch(tmp_path):
     """A real run spent 6 of its 10 minutes retrying a non-existent apply_patch."""
     from speckfish.harnesses import CODEX_FILE_HINT, CodexHarness
     cfg = _cfg(tmp_path)
-    inv = CodexHarness(cfg).build("plan", "do the thing", tmp_path, tmp_path, None,
+    inv = CodexHarness(cfg).build("implement", "do the thing", tmp_path, tmp_path, None,
                                   None, 60, None)
     prompt = inv.stdin
     assert inv.argv[-1] == "-" and not any("do the thing" in a for a in inv.argv)
@@ -1865,12 +1869,12 @@ def test_a_quota_failure_switches_to_the_fallback_harness(tmp_path):
     S.get_harness = lambda cfg_, name=None: NS(name=name or "copilot")
     try:
         batch = S.do_review_batch(cfg, S.features_with_spec(cfg),
-                                  harness=NS(name="copilot"), fallback="codex")
+                                  harness=NS(name="copilot"), fallback="claude")
     finally:
         S.do_review, S.get_harness = orig_review, orig_h
-    assert used == ["copilot", "codex"]
+    assert used == ["copilot", "claude"]
     assert batch["done"] is True
-    assert batch["switched"] == ["001-a -> codex"]
+    assert batch["switched"] == ["001-a -> claude"]
 
 
 def test_a_real_error_does_not_switch_harness(tmp_path):
@@ -1891,7 +1895,7 @@ def test_a_real_error_does_not_switch_harness(tmp_path):
     S.get_harness = lambda cfg_, name=None: NS(name=name or "copilot")
     try:
         batch = S.do_review_batch(cfg, S.features_with_spec(cfg),
-                                  harness=NS(name="copilot"), fallback="codex")
+                                  harness=NS(name="copilot"), fallback="claude")
     finally:
         S.do_review, S.get_harness = orig, orig_h
     assert used == ["copilot"]          # no retry
