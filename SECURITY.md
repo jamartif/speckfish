@@ -21,7 +21,7 @@ limit what an injected instruction can do.
 
 | Risk | Defence | Where |
 |---|---|---|
-| A non-implement step runs commands | The Claude adapter **denies** `Bash` and `PowerShell` for `review`, `drift` and every Spec Kit step unless the person granted that exact kind. A grant is `--allow-shell kind[,kind]` for one run or `config allow_shell=...` in `~/.speckfish/shell.json`; without it the step fails with exit 3 before launching. A repository value is ignored | `execution_policy.py`, `harnesses.py`, `runner.py` |
+| A non-implement step runs commands | The Claude adapter **denies** `Bash` and `PowerShell` with `--disallowedTools` for `review`, `drift` and every Spec Kit step unless the person granted that exact kind. A grant is `--allow-shell kind[,kind]` for one run or `config allow_shell=...` in `~/.speckfish/shell.json`; without it the step fails with exit 3 before launching. A repository value is ignored | `execution_policy.py`, `harnesses.py`, `runner.py` |
 | A cloned repository chooses the agent, fallback or permissions | `harness`, `fallback` and `permissions` in `.speckfish/config.json` are ignored with a visible note. They are chosen with `--harness`/`--fallback`/`--permissions` for one run, or saved per project under `~/.speckfish`; `Config.save()` never writes them into the repository | `config.py`, `cli.py`, `shell.py` |
 | An agent with no sandbox | `codex` runs with sandbox and approvals off; it is **refused** until you accept it: `config unsafe=true` (kept per project in `~/.speckfish/unsafe.json`, never in the repository: an `unsafe` in `.speckfish/config.json` is ignored), `--unsafe` for one run, or `SPECKFISH_UNSAFE=1` | `harnesses.get_harness` |
 | A repository ships its own EGM plugin (`vendor/egm`, or `egm_root` in `.speckfish/config.json`) | EGM is loaded as a plugin with the agent's permissions, so it must be **trusted**: its content hash has to be in `~/.speckfish/trusted.json`. `init` records the pinned checkout it verified; `speckfish trust` records one you read. Any changed byte revokes it | `trust.py` |
@@ -43,7 +43,8 @@ limit what an injected instruction can do.
   scripts is future work, not something this flag pretends to provide.
 - **Copilot is limited to `implement`.** Its CLI always runs with `--allow-all-tools --allow-all-paths`,
   so `review`, `drift`, `split` and other non-implement steps reject it with exit 3; a fallback to Copilot in
-  one of those steps is rejected too. Codex is not scoped per step either.
+  one of those steps is rejected too. Codex is limited to `implement` as well; use Claude for Spec Kit and
+  read-only steps, and it is rejected as a fallback on those steps.
 - **The allow-list is not a restriction.** Verified with the real Claude CLI: `--allowedTools` only
   pre-approves; what actually removes a tool is a deny rule. Do not rely on narrowing `Bash(...)` patterns.
 - It does not inspect what the agent writes. Review the diff of `implement` like any other change.

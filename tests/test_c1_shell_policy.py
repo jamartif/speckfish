@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -91,3 +92,24 @@ def test_codex_fallback_on_a_read_step_is_rejected(tmp_path, monkeypatch):
 
     with pytest.raises(CodexPolicyError):
         S.run_batch(_cfg(tmp_path), "review", [], NS(name="claude"), "rid", quota, fallback="codex")
+
+
+@pytest.mark.parametrize("command", ["go", "next"])
+def test_go_and_next_preflight_the_whole_chain_once(tmp_path, monkeypatch, command):
+    seen = {}
+    monkeypatch.setattr(C, "HANDLERS", {command: lambda run: seen.setdefault(
+        "allowed", run.cfg.allowed_shell) and 0})
+    monkeypatch.setattr(sys, "stdin", NS(isatty=lambda: True))
+    monkeypatch.setattr(sys, "stderr", type("E", (), {"isatty": lambda self: True,
+                                                       "write": lambda self, text: len(text),
+                                                       "flush": lambda self: None})())
+    monkeypatch.setattr("builtins.input", lambda prompt="": "y")
+    argv = ["--root", str(tmp_path), command] + (["an idea"] if command == "go" else [])
+    assert C.main(argv) == C.EXIT_OK
+    assert seen["allowed"] == frozenset(EP.FULL_CHAIN)
+
+
+def test_go_fails_closed_with_the_full_chain_command(tmp_path, monkeypatch, capsys):
+    monkeypatch.setattr(C, "HANDLERS", {"go": lambda run: C.EXIT_OK})
+    assert C.main(["--root", str(tmp_path), "go", "an idea"]) == C.EXIT_ENV
+    assert "--allow-shell specify,plan,tasks,analyze,revise" in capsys.readouterr().out

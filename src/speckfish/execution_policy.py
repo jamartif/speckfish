@@ -10,17 +10,21 @@ SHELL_STEPS = frozenset({
     "specify", "constitution", "plan", "tasks", "analyze", "checklist", "clarify", "converge",
     "revise", "reconcile", "brainstorm", "draft",
 })
+FULL_CHAIN = ("specify", "plan", "tasks", "analyze", "revise")
 
 
 class ShellPolicyError(SystemExit):
     """Exit 3 before an agent is launched when a step needs a shell without consent."""
 
-    def __init__(self, kind: str):
+    def __init__(self, kind: str | list[str]):
         super().__init__(3)
-        self.kind = kind
+        self.kinds = [kind] if isinstance(kind, str) else list(kind)
+        requested = ",".join(self.kinds)
+        subject = f"`{self.kinds[0]}`" if len(self.kinds) == 1 else "This command"
         self.message = (
-            f"`{kind}` needs a shell for its Spec Kit scripts, but shell access is opt-in. "
-            f"Run with `--allow-shell {kind}` for this execution, or `speckfish config allow_shell={kind}` "
+            f"{subject} needs a shell for its Spec Kit scripts, but shell access is opt-in. "
+            f"Run with `--allow-shell {requested}` for this execution, or "
+            f"`speckfish config allow_shell={requested}` "
             "to save the exact step kind in ~/.speckfish/shell.json. A repository cannot enable it."
         )
 
@@ -59,6 +63,25 @@ def require_shell(cfg: Config, kind: str) -> bool:
             cfg.allowed_shell = frozenset(set(cfg.allowed_shell) | {kind})
             return True
     raise ShellPolicyError(kind)
+
+
+def require_command_shell(cfg: Config, kinds: tuple[str, ...] = FULL_CHAIN) -> None:
+    """Preflight the whole chain once, so go/next do not discover each missing kind one by one."""
+    missing = [kind for kind in kinds if not shell_allowed(cfg, kind)]
+    if not missing:
+        return
+    requested = ",".join(missing)
+    if sys.stdin.isatty() and sys.stderr.isatty():
+        print(f"This command needs shell access for: {requested}. It runs outside a sandbox.",
+              file=sys.stderr)
+        try:
+            answer = input(f"Allow these step kinds for this run (`--allow-shell {requested}`)? [y/N] ")
+        except EOFError:
+            answer = ""
+        if answer.strip().lower() in ("y", "yes", "s", "si", "sí"):
+            cfg.allowed_shell = frozenset(set(cfg.allowed_shell) | set(missing))
+            return
+    raise ShellPolicyError(missing)
 
 
 def shell_grant_line(kind: str) -> str:

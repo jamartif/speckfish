@@ -1721,6 +1721,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.fallback == "copilot" and fallback_kind not in ("review", "drift", "split"):
         print("warning: fallback copilot runs with all tools and all paths (--allow-all-tools "
               "--allow-all-paths); use it only if you accept that.", file=sys.stderr)
+    if args.cmd in ("go", "next") and not (getattr(args, "explain", False) or args.dry_run):
+        from . import execution_policy as EP
+        try:
+            EP.require_command_shell(cfg)
+        except SystemExit as e:
+            msg = str(e) or "shell consent required"
+            emit({"error": msg}, args.json, f"ERROR: {msg}")
+            return EXIT_ENV
     from . import progress as _progress
     _progress.ENABLED = not (getattr(args, "no_progress", False) or args.quiet or args.json)
     _progress.VERBOSE = bool(getattr(args, "verbose", False) or os.environ.get("SPECKFISH_VERBOSE") == "1")

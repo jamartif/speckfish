@@ -320,6 +320,8 @@ def test_go_exits_1_while_a_blocking_entry_is_open(tmp_path, monkeypatch):
     monkeypatch.setattr(flow, "advance", lambda *a, **k: {"name": feat.name, "steps": [], "stopped": None,
                                                            "reason": "done", "switched": []})
     monkeypatch.setattr(C, "get_harness", lambda *a, **k: NS(name="fake"))
+    assert C.main(["--root", str(tmp_path), "config",
+                   "allow_shell=specify,plan,tasks,analyze,revise"]) == C.EXIT_OK
     assert C.main(["--root", str(tmp_path), "go", "--no-init"]) == C.EXIT_OK
     D.add(feat, D.REVIEW_AFTER, "assumed UTC", "q.md", "clarify")
     assert C.main(["--root", str(tmp_path), "go", "--no-init"]) == C.EXIT_OK
