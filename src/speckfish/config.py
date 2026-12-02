@@ -9,12 +9,14 @@ import subprocess
 from dataclasses import asdict, dataclass, field
 from datetime import datetime
 from pathlib import Path
+from typing import Any
 
 from .store import read_json_cached, write_json_atomic
 
 STATE_DIR = ".speckfish"
 
-DEFAULTS = {
+# Values differ in shape; `Config.timeouts` narrows the timeout block to ints.
+DEFAULTS: dict[str, Any] = {
     "harness": "auto",            # auto | claude | copilot | codex
     "egm_root": "",               # path to the EGM checkout (auto-detected when empty)
     "specify": "auto",            # auto | uv | binary
@@ -246,7 +248,7 @@ class Config:
     require_tools: str = ""       # comma list of commands `implement` needs on PATH, besides the detected ones
     env_allowlist: str = ""       # comma list (NAME or PREFIX_*): the only variables the agent inherits
     egm_root_from_env: bool = field(default=False, repr=False)      # runtime only, never saved
-    timeouts: dict = field(default_factory=lambda: dict(DEFAULTS["timeouts"]))
+    timeouts: dict[str, int] = field(default_factory=lambda: dict(DEFAULTS["timeouts"]))
     budgets: dict = field(default_factory=lambda: json.loads(json.dumps(DEFAULTS["budgets"])))
 
     # ---------- persistence ----------
@@ -581,7 +583,7 @@ def _row_text(line: str) -> str | None:
 
 def parse_consolidated(report: Path) -> dict:
     """Extract verdict and counts from the EGM consolidated report (free form: bullets or tables)."""
-    out = {"meets_standard": None, "blockers": [], "majors": 0, "nits": 0, "verdict": ""}
+    out: dict[str, Any] = {"meets_standard": None, "blockers": [], "majors": 0, "nits": 0, "verdict": ""}
     if not report or not report.exists():
         return out
     text = report.read_text(encoding="utf-8", errors="replace")

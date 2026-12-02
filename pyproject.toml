@@ -60,10 +60,10 @@ warn_unused_ignores = true
 files = ["src/speckfish"]
 
 # Gradual: the small modules are checked strictly and must stay clean; the big ones (cli, steps, flow,
-# runner, harnesses, shell, progress, editors, config) still have untyped helpers and are checked only
-# where they are annotated. Move a module into this list when its errors are fixed.
+# shell, editors) still have untyped helpers and are checked only where they are annotated. Move a module
+# into this list when its errors are fixed.
 [[tool.mypy.overrides]]
-module = ["speckfish.store", "speckfish.trust", "speckfish.registry", "speckfish.workspace"]
+module = ["speckfish.store", "speckfish.trust", "speckfish.registry", "speckfish.workspace", "speckfish.config"]
 disallow_untyped_defs = true
 disallow_incomplete_defs = true
 warn_return_any = true
@@ -73,5 +73,5 @@ no_implicit_optional = true
 # this list once `mypy` is clean for it; the strict list above only grows.
 [[tool.mypy.overrides]]
 module = ["speckfish.cli", "speckfish.steps", "speckfish.flow", "speckfish.shell", "speckfish.tui",
-          "speckfish.editors", "speckfish.config", "speckfish.prompts"]
+          "speckfish.editors", "speckfish.prompts"]
 ignore_errors = true
