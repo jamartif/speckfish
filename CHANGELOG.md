@@ -5,6 +5,12 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Codex receives the prompt on stdin instead of argv.** Like Claude, `codex exec -` keeps the prompt out of
+  `ps` and away from Windows' 32 K command-line limit. Copilot CLI 1.0.118 has no documented stdin mode, so its
+  prompt is written to a `0600` file in the step's artifact directory and `-p` carries only the path-reading
+  instruction. The file exists only while the process runs and is removed on success, failure or cancellation;
+  `--dry-run` shows the actual stdin/file prompt below the argv without creating it.
+
 Done means evidence (PLAN.md, phase 4): speckfish runs the checks itself instead of trusting a ticked box.
 
 - **Done-checks in `tasks.md`.** A task may declare ``check: `<command>` `` on its line or on an indented line right below it. `parse_tasks` now also returns each task's `check` and its `refs` (`US1`, `FR-001`, `SC-001`). The `tasks` and `implement` prompts ask for a check on every task that changes behaviour.

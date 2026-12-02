@@ -453,7 +453,7 @@ y `split` pierden el shell, que es lo que la evidencia de las skills de EGM just
 - [~] **S1, límites:** los pasos de Spec Kit (`specify`, `plan`, `tasks`, `analyze`…) e `implement` conservan Bash: las skills de Spec Kit ejecutan sus scripts con él y no hay forma verificada de acotarlo. Brainstorm/draft lo necesitan para `git config user.name`. Copilot y Codex no se acotan por paso: no están instalados aquí para probar flags.
 - [x] **S5**: confianza en EGM por hash (`trust.py`, `speckfish trust`, `~/.speckfish/trusted.json`); `init` confía en lo que verifica; un repo no puede darse confianza a sí mismo.
 - [x] **S6**: `@fichero` confinado al proyecto (symlinks resueltos), `--allow-outside-root`, delimitador aleatorio y contenido marcado como datos.
-- [x] **S8**: prompt por stdin para Claude. **No hecho para Codex ni Copilot:** no los pude probar; siguen con el prompt en argv.
+- [x] **S8**: prompt por stdin para Claude y Codex. Copilot no documenta stdin, así que usa un fichero `0600` dentro de `artifact_dir` y un `-p` corto con la ruta; el prompt no viaja en argv.
 
 ### Sprint 4: CI y calidad — HECHO, salvo lo que solo puede comprobar GitHub
 Regresión en `tests/test_sprint4.py` (18 tests). Suite: 439 en verde, cobertura 86 %, mypy y ruff limpios.

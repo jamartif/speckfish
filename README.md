@@ -1078,7 +1078,10 @@ and what reaches them. The short version (full model and CI advice in [SECURITY.
 - **`@file` stays inside the project** unless you pass `--allow-outside-root`.
 - **Secrets**: `config env_allowlist=NAME,PREFIX_*` makes the agent inherit only what you list.
 - **Logs stay out of git**: `init` adds `.speckfish/` to `.gitignore`.
-- **The prompt travels on stdin** for Claude, so it is not visible in `ps` and has no command-line length limit.
+- **The prompt stays out of argv.** Claude and Codex read it from stdin. Copilot has no documented stdin mode,
+  so its prompt is written to a `0600` file inside the step's artifact directory and `-p` gets only a short
+  instruction to read that path; the file is removed when the step ends. The text is not visible in `ps` or
+  limited by the Windows command line.
 - For CI or code you do not trust, use a disposable container with no credentials but the agent's own key.
 
 ## Observed cost (~75-line document)
