@@ -127,9 +127,14 @@ def run_check(cmd: str, cwd: Path | str, timeout: float = DEFAULT_TIMEOUT, echo:
     except (OSError, ValueError) as exc:
         return CheckResult(cmd, False, error=f"could not start: {exc}", duration_s=time.monotonic() - t0)
     job = proctree.start(proc) if os.name == "nt" else None
+    stream = proc.stdout
+    if stream is None:                        # Popen(PIPE) always gives a stream; keep the type honest
+        proctree.kill_tree(proc, job)
+        return CheckResult(cmd, False, error="could not read its output: no pipe",
+                           duration_s=time.monotonic() - t0)
     timed_out = False
     sink = _BoundedOutput(_MAX_OUTPUT)
-    reader = threading.Thread(target=_drain, args=(proc.stdout, sink), daemon=True)
+    reader = threading.Thread(target=_drain, args=(stream, sink), daemon=True)
     reader.start()
     try:
         proc.wait(timeout=timeout)
@@ -152,7 +157,7 @@ def run_check(cmd: str, cwd: Path | str, timeout: float = DEFAULT_TIMEOUT, echo:
     reader.join(timeout=5)
     if reader.is_alive():
         with contextlib.suppress(OSError, ValueError):
-            proc.stdout.close()
+            stream.close()
         reader.join(timeout=1)
     text = sink.text()
     code = proc.returncode
