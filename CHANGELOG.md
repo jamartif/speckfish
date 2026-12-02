@@ -5,6 +5,13 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **The human decision journal and interactive queue are protected around every agent.** `run_step` and
+  `run_interactive` snapshot the private `ledger-decisions.json` and restore it if an agent edits it; an
+  interactive agent that changes `decision-queue.md` now fails the step and has its edit restored.
+- **Secrets under `docs/` and `tests/` are still secrets.** Sensitive path globs are evaluated before the
+  documentation/test exemption, so `docs/.env`, `tests/.env`, `docs/id_rsa` and `docs/secret.key` are
+  redacted and tier 2. The shared human journal is locked across processes, so concurrent projects keep
+  both outcomes instead of overwriting one.
 - **Run files are private from the moment they are created.** On POSIX, `.speckfish`, runs, logs,
   artifacts and evidence folders are `0700`; logs, prompts, evidence, `state.json`, result and metadata
   files, and their atomic temporaries are opened `0600` before any content is written. Windows relies on

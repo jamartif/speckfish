@@ -7,7 +7,7 @@
     outcome   how a finding ended: fixed (inferred), or false / intentional / irrelevant / fixed (by a person)
     reset     a person decided on a parked scope: its rounds start again
 
-A scope is `<feature>/doc` (the design documents, `revise`) or `<feature>/<chunk>` (a chunk of code, 5.4).
+A scope is `<feature>/doc` (the design documents, `revise`) or `<feature>/<rid>/chunk-<n>` (a chunk of code, 5.4).
 A scope gets MAX_ROUNDS reviews; the next one is refused and the scope is parked (decision queue, 5.3).
 The same finding twice is not sent to the agent that fixes things twice.
 """
@@ -73,12 +73,13 @@ def _decisions(root: Path) -> dict:
 def _write_decisions(root: Path, data: dict) -> None:
     path = _decisions_file(root)
     path.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-    current = read_json_cached(path)
-    projects = dict(current.get("projects") or {}) if isinstance(current, dict) else {}
-    projects[str(Path(root).resolve())] = data
-    write_json_atomic(path, {"projects": projects})
-    with contextlib.suppress(OSError):
-        os.chmod(path, 0o600)
+    with file_lock(path):
+        current = read_json_cached(path)
+        projects = dict(current.get("projects") or {}) if isinstance(current, dict) else {}
+        projects[str(Path(root).resolve())] = data
+        write_json_atomic(path, {"projects": projects})
+        with contextlib.suppress(OSError):
+            os.chmod(path, 0o600)
 
 
 def _entry_hash(entry: dict) -> str:
@@ -191,6 +192,41 @@ def restore_if_changed(root: Path, before: bytes | None) -> tuple[bool, str]:
             return True, "the findings ledger changed and could not restore it exactly"
     except (OSError, UnicodeDecodeError) as exc:
         return True, f"the findings ledger changed and could not restore it: {exc}"
+    return True, ""
+
+
+def decisions_snapshot(root: Path) -> bytes | None:
+    """The human decision journal before an agent runs, or None when it does not exist."""
+    path = _decisions_file(root)
+    try:
+        return path.read_bytes()
+    except FileNotFoundError:
+        return None
+    except OSError:
+        return b""                              # an unreadable journal is still protected by a failed restore
+
+
+def restore_decisions_if_changed(root: Path, before: bytes | None) -> tuple[bool, str]:
+    """Restore the human journal exactly when an agent changed it. (changed, error)."""
+    path = _decisions_file(root)
+    try:
+        current = path.read_bytes()
+    except FileNotFoundError:
+        current = None
+    except OSError as exc:
+        return True, f"could not read the human decision journal to restore it: {exc}"
+    if current == before:
+        return False, ""
+    try:
+        if before is None:
+            path.unlink()
+        else:
+            write_bytes_atomic(path, before)
+        after = path.read_bytes() if path.exists() else None
+        if after != before:
+            return True, "the human decision journal changed and could not restore it exactly"
+    except (OSError, UnicodeDecodeError) as exc:
+        return True, f"the human decision journal changed and could not restore it: {exc}"
     return True, ""
 
 
@@ -415,6 +451,26 @@ def stats(root: Path, feature: str | None = None) -> dict:
             "false_rate": round(by_outcome.get("false", 0) / judged, 2) if judged else None}
 
 
-__all__ = ["HUMAN_CLOSED", "MAX_ROUNDS", "OUTCOMES", "append", "class_of", "file_of", "is_anchored",
-           "ledger_path", "match", "read", "record_round", "rounds_used", "same_finding", "set_outcome",
-           "settle_scope", "stats", "suppressed", "view", "words"]
+__all__ = [
+    "HUMAN_CLOSED",
+    "MAX_ROUNDS",
+    "OUTCOMES",
+    "append",
+    "class_of",
+    "decisions_snapshot",
+    "file_of",
+    "is_anchored",
+    "ledger_path",
+    "match",
+    "read",
+    "record_round",
+    "restore_decisions_if_changed",
+    "rounds_used",
+    "same_finding",
+    "set_outcome",
+    "settle_scope",
+    "stats",
+    "suppressed",
+    "view",
+    "words",
+]
