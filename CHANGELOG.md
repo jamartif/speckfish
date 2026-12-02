@@ -5,6 +5,10 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **`go --jobs N` advances independent design features with bounded concurrency.** The default remains one
+  at a time; `--jobs 2` starts two feature workers, and the shared budget counters are thread-safe. Output
+  and `go.json` still follow feature order. Code-writing and chunk-review runs stay serial because their
+  risk snapshot covers the whole repository.
 - **`go --review-spec` asks Goldfish to review the feature spec before planning.** It runs EGM with
   `Step=feature_spec` only for features that do not have `plan.md` yet; blockers or a failed review stop
   the chain before planning. `--stage feature_spec` is accepted as an alias.
