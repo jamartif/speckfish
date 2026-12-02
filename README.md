@@ -373,7 +373,7 @@ Every blocker a design review reports is recorded in `.speckfish/ledger.jsonl` (
 
 - **At most 3 review rounds.** The next one is refused and the scope is parked instead of iterating again. It replaces the loose counter `advance` used (`--max-rounds` still caps it lower).
 - **No repeats.** A finding is the same as a registered one when it names the same file and shares at least 50 % of its words (Jaccard), or is of the same class and shares at least 20 %. A repeat is not sent to the agent that fixes again; if every blocker of a round is a repeat, nothing is sent and the scope stops.
-- **Outcomes.** A finding that is gone in the next round is closed as `fixed` by itself. You can close others: `speckfish findings outcome F3 false|intentional|irrelevant|fixed`; a finding closed that way is not a blocker any more when it comes back.
+- **Outcomes.** A finding that is gone in the next round is closed as `fixed` by itself. You can close others from a terminal: `speckfish findings outcome F3 false|intentional|irrelevant|fixed`; the confirmed decision goes to `~/.speckfish/ledger-decisions.json` (mode `0600`), not to the repository ledger. A finding closed that way is not a blocker any more when it comes back.
 - **Unanchored blockers** (no `file:line`, or no failure scenario) are marked in the output of `review` and `findings`. This only informs: the exit code of `review` is unchanged.
 - `speckfish findings [--feature X] [--stats]` lists them and measures the noise (repeats, false findings, rounds per scope).
 
@@ -390,6 +390,7 @@ Every blocker a design review reports is recorded in `.speckfish/ledger.jsonl` (
 - **`review-after`**: the defaults `clarify` assumed (its `questions.md`) and checks that were `vacuous`. They stop nothing; they show up in `status`, `report` and `verification.md`.
 - Only a person closes an entry: `speckfish decide Q3 --approve|--reject ["note"] [--feature X]` rewrites the line as `[approved]` or `[rejected]` with the note and the date. `--approve` on a design that did not settle accepts the remaining findings; `--reject` gives it three fresh rounds and unticks the entry's ticked tasks so they are redone.
 - An agent step that edits, creates or deletes a `decision-queue.md` fails and the file is put back (the files are compared before and after the step).
+- An agent step that edits, creates, truncates or deletes `.speckfish/ledger.jsonl` fails and the exact ledger content is restored. Human `outcome`/`reset` entries from the repository are ignored; `speckfish findings outcome` and `speckfish decide` require a confirmed terminal session and write only the private decision journal.
 - `speckfish verify` and `speckfish go` exit `1` while a `blocking` entry is open (`review-after` never changes an exit code).
 
 ### A fresh-context review of each chunk: `implement --review-chunks`
