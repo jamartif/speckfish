@@ -1664,6 +1664,8 @@ def main(argv: list[str] | None = None) -> int:
         msg = str(e) or "environment error"
         emit({"error": msg}, args.json, f"ERROR: {msg}")
         return EXIT_ENV
+    for warning in cfg.config_warnings:
+        print(f"warning: {warning}", file=sys.stderr)
     if args.harness:
         cfg.harness = args.harness
         cfg.harness_source = "user"

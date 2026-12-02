@@ -1023,6 +1023,8 @@ $ speckfish review --interactive
 ## Settings and environment variables
 
 `speckfish config` shows the project settings (`.speckfish/config.json`); `speckfish config KEY=VALUE` changes one.
+If the file has a value of the wrong type or an impossible number, speckfish reports the file and key as an
+environment error instead of printing a traceback; unknown keys are ignored with a warning.
 
 | Key | Default | What it does |
 |---|---|---|
