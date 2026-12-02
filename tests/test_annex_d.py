@@ -5,6 +5,8 @@ import json
 import os
 import subprocess
 import sys
+import threading
+import time
 from pathlib import Path
 from types import SimpleNamespace as NS
 
@@ -18,10 +20,13 @@ def _journal(root: Path) -> Path:
     return Path(os.environ["SPECKFISH_HOME"]) / "ledger-decisions.json"
 
 
-def _human_script(root: Path) -> str:
-    payload = json.dumps({"projects": {str(root.resolve()): {"findings": {"F1": {"outcome": "false"}}}}})
-    return (f"import pathlib; p = pathlib.Path({str(_journal(root))!r}); "
-            f"p.parent.mkdir(parents=True, exist_ok=True); p.write_text({payload!r})")
+def _human_script(root: Path, outcome: str = "false") -> str:
+    key = str(root.resolve())
+    entry = json.dumps({"findings": {"F1": {"outcome": outcome}}})
+    return (f"import json, pathlib; p = pathlib.Path({str(_journal(root))!r}); "
+            f"data = json.loads(p.read_text()) if p.exists() else {{'projects': {{}}}}; "
+            f"data.setdefault('projects', {{}})[{key!r}] = "
+            f"{entry!r}; p.write_text(json.dumps(data))")
 
 
 def _queue_script(root: Path) -> str:
@@ -70,6 +75,36 @@ def test_run_interactive_restores_the_decision_queue(tmp_path):
     res = R.run_interactive(Config(root=root), _Interactive(_queue_script(root)), "review", "p", root, "rid")
     assert res.ok is False and "decision queue" in res.error
     assert queue.read_text(encoding="utf-8") == original
+
+
+def test_other_projects_keep_decisions_written_while_agent_a_runs(tmp_path):
+    root_a = tmp_path.resolve() / "a"
+    root_b = tmp_path.resolve() / "b"
+    for root in (root_a, root_b):
+        (root / ".speckfish").mkdir(parents=True)
+        L.append(root, [{"type": "finding", "id": "F1", "scope": "x", "text": "src/a.py:1 fails",
+                         "at": L._now()}])
+    writer = threading.Thread(target=lambda: (time.sleep(0.05), L.set_outcome(root_b, "F1", "false")))
+    writer.start()
+    R.run_step(Config(root=root_a), _step_harness("import time; time.sleep(0.2)"), "plan", "p",
+               root_a, "rid", None, kind="plan", stream=False, progress=False)
+    writer.join(timeout=5)
+    assert L._decisions(root_b)["findings"]["F1"]["outcome"] == "false"
+
+
+def test_agent_a_manipulation_is_reverted_but_project_b_survives(tmp_path):
+    root_a = tmp_path.resolve() / "a"
+    root_b = tmp_path.resolve() / "b"
+    for root, outcome in ((root_a, "false"), (root_b, "false")):
+        (root / ".speckfish").mkdir(parents=True)
+        L.append(root, [{"type": "finding", "id": "F1", "scope": "x", "text": "src/a.py:1 fails",
+                         "at": L._now()}])
+        L.set_outcome(root, "F1", outcome)
+    res = R.run_step(Config(root=root_a), _step_harness(_human_script(root_a, "intentional")),
+                     "plan", "p", root_a, "rid", None, kind="plan", stream=False, progress=False)
+    assert res.ok is False and "human decision journal" in res.error
+    assert L._decisions(root_a)["findings"]["F1"]["outcome"] == "false"
+    assert L._decisions(root_b)["findings"]["F1"]["outcome"] == "false"
 
 
 def test_secrets_under_docs_and_tests_are_sensitive_before_doc_exemption():

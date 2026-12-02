@@ -5,6 +5,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **A human decision in one project is not erased while another project runs.** The private decision journal
+  is now snapshotted, compared and restored per `projects[root]` under the journal lock; concurrent updates
+  for other roots survive, while an agent edit to the running project is reverted.
 - **The human decision journal and interactive queue are protected around every agent.** `run_step` and
   `run_interactive` snapshot the private `ledger-decisions.json` and restore it if an agent edits it; an
   interactive agent that changes `decision-queue.md` now fails the step and has its edit restored.

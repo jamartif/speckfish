@@ -195,38 +195,54 @@ def restore_if_changed(root: Path, before: bytes | None) -> tuple[bool, str]:
     return True, ""
 
 
+def _project_bytes(value: object) -> bytes:
+    return json.dumps(value, ensure_ascii=False, sort_keys=True, separators=(",", ":")).encode("utf-8")
+
+
 def decisions_snapshot(root: Path) -> bytes | None:
-    """The human decision journal before an agent runs, or None when it does not exist."""
+    """The `projects[root]` entry before an agent runs, or None when it does not exist.
+
+    Snapshotting only our project is what lets another project keep a decision made while this agent runs.
+    """
     path = _decisions_file(root)
-    try:
-        return path.read_bytes()
-    except FileNotFoundError:
-        return None
-    except OSError:
-        return b""                              # an unreadable journal is still protected by a failed restore
+    key = str(Path(root).resolve())
+    with file_lock(path):
+        data = read_json_cached(path)
+        projects = data.get("projects") if isinstance(data, dict) else None
+        if not isinstance(projects, dict) or key not in projects:
+            return None
+        return _project_bytes(projects[key])
 
 
 def restore_decisions_if_changed(root: Path, before: bytes | None) -> tuple[bool, str]:
-    """Restore the human journal exactly when an agent changed it. (changed, error)."""
+    """Restore only `projects[root]` when an agent changed it, preserving every other project."""
     path = _decisions_file(root)
-    try:
-        current = path.read_bytes()
-    except FileNotFoundError:
-        current = None
-    except OSError as exc:
-        return True, f"could not read the human decision journal to restore it: {exc}"
-    if current == before:
-        return False, ""
-    try:
-        if before is None:
-            path.unlink()
-        else:
-            write_bytes_atomic(path, before)
-        after = path.read_bytes() if path.exists() else None
-        if after != before:
-            return True, "the human decision journal changed and could not restore it exactly"
-    except (OSError, UnicodeDecodeError) as exc:
-        return True, f"the human decision journal changed and could not restore it: {exc}"
+    key = str(Path(root).resolve())
+    with file_lock(path):
+        data = read_json_cached(path)
+        out = dict(data) if isinstance(data, dict) else {}
+        projects = dict(out.get("projects") or {}) if isinstance(out.get("projects"), dict) else {}
+        current = _project_bytes(projects[key]) if key in projects else None
+        if current == before:
+            return False, ""
+        try:
+            if before is None:
+                projects.pop(key, None)
+            else:
+                projects[key] = json.loads(before.decode("utf-8"))
+            out["projects"] = projects
+            if projects or set(out) != {"projects"}:
+                write_json_atomic(path, out)
+            elif path.exists():
+                path.unlink()
+            after = read_json_cached(path)
+            after_projects = after.get("projects") if isinstance(after, dict) else None
+            after_value = after_projects.get(key) if isinstance(after_projects, dict) and key in after_projects else None
+            after_bytes = _project_bytes(after_value) if after_value is not None else None
+            if after_bytes != before:
+                return True, "the human decision journal changed and could not restore it exactly"
+        except (OSError, ValueError, UnicodeDecodeError) as exc:
+            return True, f"the human decision journal changed and could not restore it: {exc}"
     return True, ""
 
 
