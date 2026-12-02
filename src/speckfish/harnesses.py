@@ -404,12 +404,14 @@ class CodexHarness(Harness):
         # one silent stream until the end
         prompt = prompt + "\n\n" + CODEX_FILE_HINT
         argv = (self.prefix() or ["codex"]) + ["exec", "--json", "--skip-git-repo-check",
-                                               "--dangerously-bypass-approvals-and-sandbox", prompt]
+                                               "--dangerously-bypass-approvals-and-sandbox"]
         if egm_root:
             argv += ["--add-dir", norm(egm_root)]
         if self.cfg.model:
             argv += ["--model", self.cfg.model]
-        return StepInvocation(argv=argv, schema_supported=False)
+        # `codex exec -` reads the prompt from stdin: keep it out of argv (`ps`, Windows' 32 K limit)
+        argv.append("-")
+        return StepInvocation(argv=argv, stdin=prompt, schema_supported=False)
 
     def build_interactive(self, kind, prompt, cwd, artifact_dir, egm_root):
         argv = (self.prefix() or ["codex"]) + ["--dangerously-bypass-approvals-and-sandbox"]

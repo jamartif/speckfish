@@ -111,6 +111,8 @@ def test_codex_argv(tmp_path):
     inv = CodexHarness(cfg).build("review", "p", tmp_path, tmp_path, None,
                                   None, 60, None)
     assert "exec" in inv.argv
+    assert inv.argv[-1] == "-"                       # stdin marker: the prompt is not in argv
+    assert inv.stdin is not None and "p" in inv.stdin
     assert "--json" in inv.argv                       # live NDJSON events, not one silent stream
     assert inv.argv[inv.argv.index("exec") + 1] == "--json"
     # 0.169 ignores --sandbox workspace-write in exec: only the bypass actually writes files
@@ -1467,9 +1469,10 @@ def test_codex_is_told_not_to_use_apply_patch(tmp_path):
     """A real run spent 6 of its 10 minutes retrying a non-existent apply_patch."""
     from speckfish.harnesses import CODEX_FILE_HINT, CodexHarness
     cfg = _cfg(tmp_path)
-    argv = CodexHarness(cfg).build("plan", "do the thing", tmp_path, tmp_path, None,
-                                   None, 60, None).argv
-    prompt = argv[-1]
+    inv = CodexHarness(cfg).build("plan", "do the thing", tmp_path, tmp_path, None,
+                                  None, 60, None)
+    prompt = inv.stdin
+    assert inv.argv[-1] == "-" and not any("do the thing" in a for a in inv.argv)
     assert "do the thing" in prompt and CODEX_FILE_HINT in prompt
     assert "no apply_patch" in prompt and "UTF8Encoding" in prompt
 

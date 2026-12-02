@@ -175,6 +175,19 @@ def test_claude_takes_the_prompt_on_stdin_not_in_argv(tmp_path):
     assert inv.argv[1] == "-p" and inv.argv[2] == "--permission-mode"     # `-p` first, then flags only
 
 
+def test_codex_takes_the_prompt_on_stdin_not_in_argv(tmp_path):
+    secret = "UNIQUE-CODEX-PROMPT-" + "x" * 500
+    inv = CodexHarness(_cfg(tmp_path)).build("plan", secret, tmp_path, tmp_path, None, None, 60, None)
+    assert inv.stdin is not None and secret in inv.stdin
+    assert inv.argv[-1] == "-"
+    assert not any("UNIQUE-CODEX-PROMPT" in a for a in inv.argv)
+
+
+def test_copilot_keeps_the_prompt_on_argv_until_stdin_is_verified(tmp_path):
+    inv = CopilotHarness(_cfg(tmp_path)).build("plan", "prompt", tmp_path, tmp_path, None, None, 60, None)
+    assert inv.stdin is None and "prompt" in inv.argv
+
+
 def test_the_interactive_form_still_passes_the_prompt_as_an_argument(tmp_path):
     inv = ClaudeHarness(_cfg(tmp_path)).build_interactive("review", "hello", tmp_path, tmp_path, None)
     assert "hello" in inv.argv and inv.stdin is None
