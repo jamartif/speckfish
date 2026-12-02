@@ -39,6 +39,7 @@ class Harness:
     slash_commands = False     # True when the CLI resolves `/speckit-*` and `/egm:*` in a prompt
     supports_schema = False
     supports_budget = False
+    budget_unit: ClassVar[str | None] = None
     verified = False
     notes = ""
 
@@ -119,6 +120,7 @@ class ClaudeHarness(Harness):
     slash_commands = True
     supports_schema = True
     supports_budget = True
+    budget_unit = "usd"
     verified = True
     notes = ("Verified on Windows: /egm:* slash commands, --plugin-dir, --json-schema, "
              "--max-budget-usd, --output-format stream-json.")
@@ -225,6 +227,7 @@ class CopilotHarness(Harness):
     skill_dirs = (".github/skills", ".github/prompts", ".github/agents")
     supports_schema = False
     supports_budget = True
+    budget_unit = "credits"
     verified = True
     notes = ("Verified on Windows: -p headless, --plugin-dir registers the egm plugin, "
              "--output-format json (JSONL), --max-ai-credits. No --json-schema: the verdict "

@@ -1366,8 +1366,10 @@ def flow_exit_code(out: dict) -> int:
     """0 clean · 1 blockers left after the rounds (or a blocking decision open) · 2 a step failed · 3 quota/auth/budget/blocked."""
     if out.get("ok"):
         return EXIT_BLOCKERS if out.get("blocking") else EXIT_OK
+    if out.get("error_kind") in ("quota", "auth", "budget", "blocked"):
+        return EXIT_ENV
     feats = list((out.get("features") or {}).values())
-    if any(f.get("error_kind") in ("quota", "auth", "blocked") or f.get("stopped") in ("budget", "blocked")
+    if any(f.get("error_kind") in ("quota", "auth", "budget", "blocked") or f.get("stopped") in ("budget", "blocked")
            for f in feats):
         return EXIT_ENV
     if feats and all(f.get("stopped") in (None, "revise") for f in feats) and out.get("blockers"):

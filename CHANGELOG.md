@@ -5,6 +5,12 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **`--budget` now caps the agent call in progress.** The remaining chain budget is passed through every
+  `do_*` step (including reconcile and chunk review/fix) as the next step's cap: Claude gets
+  `--max-budget-usd` and Copilot `--max-ai-credits`. The remainder is only used in the budget's unit, so a
+  fallback in another currency is still tracked separately. When the remainder reaches exactly zero, the
+  nested step is not launched: it returns the same budget-stop result instead of falling back to a default
+  per-step cap.
 - **Codex receives the prompt on stdin instead of argv.** Like Claude, `codex exec -` keeps the prompt out of
   `ps` and away from Windows' 32 K command-line limit. Copilot CLI 1.0.118 has no documented stdin mode, so its
   prompt is written to a `0600` file in the step's artifact directory and `-p` carries only the path-reading

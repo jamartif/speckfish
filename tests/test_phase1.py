@@ -177,7 +177,7 @@ class FakeFlow:
 
     def __init__(self, cfg: Config, monkeypatch, blockers: list[int], cost: float = 1.0,
                  drift_found: bool = False):
-        self.cfg, self.calls, self.blockers = cfg, [], list(blockers)
+        self.cfg, self.calls, self.blockers, self.budgets = cfg, [], list(blockers), []
         self.cost, self.drift_found = cost, drift_found
         self.t = time.time() - 5_000          # a fake clock, so "before" and "after" are unambiguous
         for kind, fn in (("plan", self.plan), ("review", self.review), ("drift", self.drift),
@@ -198,11 +198,13 @@ class FakeFlow:
     def _feat(self, name: str) -> Path:
         return self.cfg.root / "specs" / name
 
-    def plan(self, cfg, stack, rid, h, stream, dry, feature=None, step_name=None):
+    def plan(self, cfg, stack, rid, h, stream, dry, feature=None, step_name=None, budget=None):
+        self.budgets.append(budget)
         _write(self._feat(feature) / "plan.md", "# p")
         return self._done("plan", step_name, None)
 
-    def skill(self, cfg, skill, args, rid, h, stream, dry, feature=None, step_name=None):
+    def skill(self, cfg, skill, args, rid, h, stream, dry, feature=None, step_name=None, budget=None):
+        self.budgets.append(budget)
         feat = self._feat(feature)
         if skill == "tasks":
             _write(feat / "tasks.md", "- [ ] T1\n- [ ] T2\n")
@@ -213,16 +215,19 @@ class FakeFlow:
         return self._done(skill, step_name, feat)
 
     def review(self, cfg, target, rid, h, **k):
+        self.budgets.append(k.get("budget"))
         n = self.blockers.pop(0) if self.blockers else 0
         self.t += 10                           # the review starts after every edit so far
         return self._done("review", k["step_name"], None, blockers=["b"] * n)
 
-    def revise(self, cfg, feature, rid, h, majors=False, stream=True, dry_run=False):
+    def revise(self, cfg, feature, rid, h, majors=False, stream=True, dry_run=False, budget=None):
+        self.budgets.append(budget)
         self.t += 10
         _write(feature / "plan.md", "# p revised", mtime=self.t)
         return self._done("revise", flow.unique_label(cfg, rid, f"revise-{feature.name}"), feature)
 
     def drift(self, cfg, target, rid, h, **k):
+        self.budgets.append(k.get("budget"))
         res = self._done("drift", k["step_name"], None)
         res.structured = {"drift_found": self.drift_found}
         return res
@@ -278,6 +283,15 @@ def test_the_budget_stops_before_the_next_step(tmp_path, monkeypatch):
     assert out["stopped"] == "budget" and "budget of 2 usd reached" in out["reason"]
 
 
+def test_each_step_gets_only_the_budget_still_left(tmp_path, monkeypatch):
+    cfg, feat, fake = _prepare(tmp_path, monkeypatch, blockers=[0], cost=1.0)
+    h = NS(name="fake", budget_unit="usd")
+    out = flow.advance(cfg, feat, RID, h, budget=flow.Budget(3.0))
+    assert fake.calls == ["plan", "tasks", "analyze"]
+    assert fake.budgets == [3.0, 2.0, 1.0]
+    assert out["stopped"] == "budget"
+
+
 def test_only_one_runs_a_single_step(tmp_path, monkeypatch):
     cfg, feat, fake = _prepare(tmp_path, monkeypatch, blockers=[0])
     flow.advance(cfg, feat, RID, NS(name="fake"), only_one=True)
@@ -325,6 +339,29 @@ def test_go_resumes_existing_features_instead_of_specifying_again(tmp_path, monk
     monkeypatch.setattr(S, "do_specify", lambda *a, **k: pytest.fail("specified again"))
     out = flow.do_go(cfg, "another idea", harness=NS(name="fake"))
     assert "resuming" in out["note"] and out["ok"] is True
+
+
+def test_go_deducts_specify_before_the_next_step(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    (tmp_path / ".specify").mkdir()
+    seen = {}
+
+    def specify(cfg_, idea, rid, h, stream, dry, budget=None):
+        seen["specify"] = budget
+        _feature(tmp_path)
+        return StepResult(step="specify", kind="specify", ok=True, exit_code=0,
+                          duration_s=1.0, cost=1.5)
+
+    def advance(cfg_, feature, rid, h, **k):
+        seen["meter"] = k["budget"]
+        return {"name": feature.name, "steps": [], "stopped": None, "reason": "no more work",
+                "switched": []}
+
+    monkeypatch.setattr(S, "do_specify", specify)
+    monkeypatch.setattr(flow, "advance", advance)
+    flow.do_go(cfg, "an idea", budget=5.0, harness=NS(name="fake", budget_unit="usd"))
+    assert seen["specify"] == 5.0
+    assert seen["meter"].spent == 1.5 and seen["meter"].remaining_for("usd") == 3.5
 
 
 def test_a_long_brief_is_split_automatically(tmp_path):

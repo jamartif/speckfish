@@ -237,6 +237,149 @@ def test_the_budget_unit_can_be_fixed_up_front():
     assert b.exhausted
 
 
+def test_the_remaining_budget_is_currency_aware():
+    b = flow.Budget(5.0)
+    assert b.remaining_for("usd") == 5.0 and b.remaining_for("credits") == 5.0
+    b.add(StepResult(step="a", ok=True, exit_code=0, duration_s=1, cost=1.25, cost_unit="usd"))
+    assert b.remaining_for("usd") == 3.75
+    assert b.remaining_for("credits") is None
+    assert flow.Budget(5.0, unit="credits").remaining_for("usd") is None
+
+
+def test_every_agent_step_wrapper_forwards_the_budget(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    feat = tmp_path / "specs" / "001-a"
+    feat.mkdir(parents=True)
+    spec = feat / "spec.md"
+    spec.write_text("# spec", encoding="utf-8")
+    h = NS(name="fake", slash_commands=False)
+    seen = []
+
+    def run_step(cfg_, h_, step, prompt, cwd, rid, egm, **k):
+        seen.append(k.get("budget"))
+        return StepResult(step=step, ok=True, exit_code=0, duration_s=0.0)
+
+    monkeypatch.setattr(S, "run_step", run_step)
+    S.do_specify(cfg, "idea", "rid", h, stream=False, budget=4.0)
+    S.do_plan(cfg, "", "rid", h, stream=False, feature=feat.name, budget=4.0)
+    S.do_review(cfg, str(spec), "rid", h, stream=False, budget=4.0)
+    S.do_skill(cfg, "tasks", "", "rid", h, stream=False, feature=feat.name, budget=4.0)
+    S.do_drift(cfg, str(feat), "rid", h, stream=False, budget=4.0)
+    S.do_egm_explore(cfg, "brainstorm", "idea", "rid", h, stream=False, budget=4.0)
+    assert seen == [4.0] * 6
+
+
+def test_a_zero_remaining_budget_never_calls_the_agent(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    feat = tmp_path / "specs" / "001-a"
+    feat.mkdir(parents=True)
+    spec = feat / "spec.md"
+    spec.write_text("# spec", encoding="utf-8")
+    h = NS(name="fake", slash_commands=False)
+
+    def run_step(*args, **k):
+        pytest.fail("the agent must not run with zero budget")
+
+    monkeypatch.setattr(S, "run_step", run_step)
+    for res in (S.do_specify(cfg, "idea", "rid", h, stream=False, budget=0.0),
+                S.do_plan(cfg, "", "rid", h, stream=False, feature=feat.name, budget=0.0),
+                S.do_review(cfg, str(spec), "rid", h, stream=False, budget=0.0),
+                S.do_skill(cfg, "tasks", "", "rid", h, stream=False, feature=feat.name, budget=0.0),
+                S.do_drift(cfg, str(feat), "rid", h, stream=False, budget=0.0)):
+        assert res.ok is False and res.error_kind == "budget" and "budget reached" in res.error
+
+
+def test_batch_agent_steps_share_the_remaining_budget(tmp_path, monkeypatch):
+    def features(root):
+        for name in ("001-a", "002-b"):
+            d = root / "specs" / name
+            d.mkdir(parents=True)
+            (d / "spec.md").write_text("# s", encoding="utf-8")
+            (d / "plan.md").write_text("# p", encoding="utf-8")
+        return S.features_with_spec(_cfg(root))
+
+    seen = {"review": [], "drift": [], "tasks": []}
+
+    def fake_review(cfg, target=None, run_id=None, harness=None, **k):
+        seen["review"].append(k.get("budget"))
+        return StepResult(step="review", ok=True, exit_code=0, duration_s=0.0, cost=1.0)
+
+    def fake_drift(cfg, target=None, run_id=None, harness=None, **k):
+        seen["drift"].append(k.get("budget"))
+        return StepResult(step="drift", ok=True, exit_code=0, duration_s=0.0, cost=1.0)
+
+    def fake_skill(cfg, skill, args, run_id, harness, stream, dry_run, **k):
+        seen["tasks"].append(k.get("budget"))
+        return StepResult(step=skill, ok=True, exit_code=0, duration_s=0.0, cost=1.0)
+
+    monkeypatch.setattr(S, "do_review", fake_review)
+    monkeypatch.setattr(S, "do_drift", fake_drift)
+    monkeypatch.setattr(S, "do_skill", fake_skill)
+    h = NS(name="fake")
+    for key, root in (("review", tmp_path / "review"), ("drift", tmp_path / "drift"),
+                      ("tasks", tmp_path / "tasks")):
+        feats = features(root)
+        cfg = _cfg(root)
+        if key == "review":
+            S.do_review_batch(cfg, feats, h, stream=False, budget=5.0)
+        elif key == "drift":
+            S.do_drift_batch(cfg, feats, h, stream=False, budget=5.0)
+        else:
+            S.do_feature_batch(cfg, "tasks", feats, h, stream=False, budget=5.0)
+    assert seen == {key: [5.0, 4.0] for key in seen}
+
+
+def test_a_split_deducts_its_inventory_before_specifying(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    h = NS(name="fake", slash_commands=False)
+    seen = []
+
+    def run_step(cfg_, h_, step, prompt, cwd, rid, egm, **k):
+        seen.append(k.get("budget"))
+        structured = {"features": [{"title": "One", "description": "first"}]} if step == "specify-split" else {}
+        return StepResult(step=step, ok=True, exit_code=0, duration_s=0.0, cost=1.0,
+                          structured=structured)
+
+    monkeypatch.setattr(S, "run_step", run_step)
+    out = S.do_specify_split(cfg, "brief", "rid", h, stream=False, budget=5.0)
+    assert out["ok"] is True
+    assert seen == [5.0, 4.0]
+
+
+def test_pipeline_deducts_each_finished_call_from_the_next(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    h = NS(name="fake")
+    seen = []
+
+    def result(label):
+        return StepResult(step=label, ok=True, exit_code=0, duration_s=0.0, cost=1.0)
+
+    def specified(cfg_, idea, rid, h_, stream, dry_run, budget=None):
+        seen.append(budget)
+        return result("specify")
+
+    def planned(cfg_, stack, rid, h_, stream, dry_run, budget=None):
+        seen.append(budget)
+        return result("plan")
+
+    def reviewed(cfg_, target, rid, h_, stream=True, dry_run=False, budget=None):
+        seen.append(budget)
+        return result("review")
+
+    def drifted(cfg_, run_id=None, harness=None, stream=True, dry_run=False, budget=None):
+        seen.append(budget)
+        return result("drift")
+
+    monkeypatch.setattr(S, "get_harness", lambda *a, **k: h)
+    monkeypatch.setattr(S, "do_specify", specified)
+    monkeypatch.setattr(S, "do_plan", planned)
+    monkeypatch.setattr(S, "do_review", reviewed)
+    monkeypatch.setattr(S, "do_drift", drifted)
+    out = S.do_pipeline(cfg, "idea", stream=False, with_drift=True, budget=5.0)
+    assert out["ok"] is True
+    assert seen == [5.0, 4.0, 3.0, 2.0]
+
+
 # ---------------- B5 ----------------
 
 @pytest.mark.parametrize("path,noise", [

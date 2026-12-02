@@ -439,7 +439,7 @@ Regresión en `tests/test_sprint2.py` (37 tests). Suite: 381 en verde.
 - [x] **B3**: escritura atómica (`os.replace`), `run_id` con sufijo y lock en `record_state`.
 - [x] **P2**: `RunIndex` compartido por `status`, `next` y `go`, más lectura de `state.json` con caché (también la usa `run_summary`). `review_already_done` sigue haciendo su propio glob por feature.
 - [~] **P3**: medido y descartado en su mayor parte. Analizar 61 MB de salida de agente cuesta 0,3–0,8 s, así que reescribir `pump` de forma incremental no compensa. Hecho lo barato: `human_error` calcula los `payloads` una vez (0,82 s → 0,35 s). Sin cola acotada: la salida completa sigue en memoria.
-- [~] **B2**: `Budget` cuenta una sola moneda y muestra la otra aparte. **No hecho:** pasar el presupuesto restante como `--max-budget-usd` al paso siguiente (hay que llevarlo por todos los `do_*`); el tope se sigue comprobando solo entre pasos.
+- [x] **B2**: `Budget` cuenta una sola moneda y muestra la otra aparte. El presupuesto restante se pasa a cada invocación desde todos los `do_*` de la cadena, incluidos reconcile y las revisiones por chunk, así que la llamada en curso también queda acotada.
 - [~] **P6** y **B5**: hechos todos salvo `CODEX_FILE_HINT` solo en Windows: el prompt está medido con ejecuciones reales y varios tests lo fijan, así que cambiarlo exige volver a medir con codex. El cambio de P6 en el prompt de `plan` tampoco está medido con un agente real.
 
 ### Sprint 3: modelo de permisos — HECHO, con límites que están en `SECURITY.md`

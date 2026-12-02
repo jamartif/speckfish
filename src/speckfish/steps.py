@@ -409,6 +409,22 @@ def with_language(prompt: str, cfg: Config) -> str:
     return prompt
 
 
+def _budget_left(budget: float | None, *costs: float | None) -> float | None:
+    """What remains for later calls in the same chain after the calls already made."""
+    if budget is None:
+        return None
+    return max(0.0, float(budget) - sum(float(c or 0) for c in costs))
+
+
+def _budget_exhausted(budget: float | None) -> bool:
+    return budget is not None and budget <= 0
+
+
+def _budget_stop(step: str, kind: str, before: str) -> StepResult:
+    return StepResult(step=step, kind=kind, ok=False, exit_code=2, duration_s=0.0,
+                      error=f"budget reached before {before}", error_kind="budget")
+
+
 BATCHABLE = ("plan", "tasks", "analyze")
 
 
@@ -497,17 +513,24 @@ def _review_target(f: Path) -> Path:
 def do_review_batch(cfg: Config, features: list[Path], harness: Harness | None = None,
                     run_id: str | None = None, stream: bool = True, dry_run: bool = False,
                     profile: str | None = None, stage: str = "uninterrupted",
-                    skip_existing: bool = False, fallback: str | None = None) -> dict:
+                    skip_existing: bool = False, fallback: str | None = None,
+                    budget: float | None = None) -> dict:
     """EGM review per feature: plan.md when it exists, spec.md otherwise."""
     h = harness or get_harness(cfg)
     rid = ensure_run(cfg, run_id)
     features = [f for f in features if _review_target(f).exists()]
+    left = [budget]
 
     def run_one(harness_: Harness, f: Path) -> StepResult:
+        if _budget_exhausted(left[0]):
+            return _budget_stop(f"review-{f.name}", "review", "the next feature review")
         target = _review_target(f)
-        return do_review(cfg, str(target), rid, harness_, profile=profile, stage=stage,
-                         stream=stream, dry_run=dry_run, default_file=target.name,
-                         step_name=f"review-{f.name}")
+        res = do_review(cfg, str(target), rid, harness_, profile=profile, stage=stage,
+                        stream=stream, dry_run=dry_run, default_file=target.name,
+                        step_name=f"review-{f.name}",
+                        **(dict(budget=left[0]) if left[0] is not None else {}))
+        left[0] = _budget_left(left[0], res.cost)
+        return res
 
     return run_batch(cfg, "review", features, h, rid, run_one, fallback=fallback,
                      skip=(lambda f: review_already_done(cfg, f.name)) if skip_existing else None,
@@ -517,14 +540,20 @@ def do_review_batch(cfg: Config, features: list[Path], harness: Harness | None =
 def do_drift_batch(cfg: Config, features: list[Path], harness: Harness | None = None,
                    run_id: str | None = None, stream: bool = True,
                    dry_run: bool = False, skip_existing: bool = False,
-                   fallback: str | None = None) -> dict:
+                   fallback: str | None = None, budget: float | None = None) -> dict:
     """EGM drift per feature, over the feature directory itself."""
     h = harness or get_harness(cfg)
     rid = ensure_run(cfg, run_id)
+    left = [budget]
 
     def run_one(harness_: Harness, f: Path) -> StepResult:
-        return do_drift(cfg, str(f), rid, harness_, stream=stream, dry_run=dry_run,
-                        step_name=f"drift-{f.name}")
+        if _budget_exhausted(left[0]):
+            return _budget_stop(f"drift-{f.name}", "drift", "the next feature drift")
+        res = do_drift(cfg, str(f), rid, harness_, stream=stream, dry_run=dry_run,
+                       step_name=f"drift-{f.name}",
+                       **(dict(budget=left[0]) if left[0] is not None else {}))
+        left[0] = _budget_left(left[0], res.cost)
+        return res
 
     return run_batch(cfg, "drift", features, h, rid, run_one, fallback=fallback,
                      skip=(lambda f: review_already_done(cfg, f.name, action="drift"))
@@ -534,18 +563,26 @@ def do_drift_batch(cfg: Config, features: list[Path], harness: Harness | None = 
 def do_feature_batch(cfg: Config, action: str, features: list[Path], harness: Harness | None = None,
                      run_id: str | None = None, stack: str = "", args: str = "",
                      stream: bool = True, dry_run: bool = False,
-                     skip_existing: str | None = None, fallback: str | None = None) -> dict:
+                     skip_existing: str | None = None, fallback: str | None = None,
+                     budget: float | None = None) -> dict:
     """Run a Spec Kit step (plan, tasks, analyze, ...) over every feature, in order."""
     h = harness or get_harness(cfg)
     rid = ensure_run(cfg, run_id)
+    left = [budget]
 
     def run_one(harness_: Harness, f: Path) -> StepResult:
         label = f"{action}-{f.name}"
+        if _budget_exhausted(left[0]):
+            return _budget_stop(label, action, f"the next {action} step")
+        step_budget = dict(budget=left[0]) if left[0] is not None else {}
         if action == "plan":
-            return do_plan(cfg, stack, rid, harness_, stream, dry_run, feature=f.name,
-                           step_name=label)
-        return do_skill(cfg, action, args, rid, harness_, stream, dry_run, feature=f.name,
-                        step_name=label)
+            res = do_plan(cfg, stack, rid, harness_, stream, dry_run, feature=f.name,
+                          step_name=label, **step_budget)
+        else:
+            res = do_skill(cfg, action, args, rid, harness_, stream, dry_run, feature=f.name,
+                           step_name=label, **step_budget)
+        left[0] = _budget_left(left[0], res.cost)
+        return res
 
     return run_batch(cfg, action, features, h, rid, run_one, fallback=fallback,
                      skip=(lambda f: (f / skip_existing).exists()) if skip_existing else None,
@@ -564,16 +601,26 @@ def specify_prompt_for(cfg: Config, h: Harness, idea: str) -> str:
 
 def do_specify(cfg: Config, idea: str, run_id: str | None = None,
                harness: Harness | None = None, stream: bool = True,
-               dry_run: bool = False, review: bool = False) -> StepResult:
+               dry_run: bool = False, review: bool = False,
+               budget: float | None = None) -> StepResult:
     h = harness or get_harness(cfg)
     rid = ensure_run(cfg, run_id)
+    if _budget_exhausted(budget):
+        return _budget_stop("specify", "specify", "the specification")
     prompt = specify_prompt_for(cfg, h, idea)
     res = run_step(cfg, h, "specify", prompt, cfg.root, rid, cfg.egm_path(), kind="specify",
-                   schema=prompts.SCHEMAS["specify"], stream=stream, dry_run=dry_run)
+                   schema=prompts.SCHEMAS["specify"], stream=stream, dry_run=dry_run,
+                   budget=budget)
     if review and not dry_run and res.ok:
         spec = spec_path_from(res) or (latest_feature(cfg.root) or Path()) / "spec.md"
         if Path(spec).exists():
-            rev = do_review(cfg, str(spec), rid, h, stream=stream, default_file="spec.md")
+            review_budget = _budget_left(budget, res.cost)
+            if _budget_exhausted(review_budget):
+                res.ok, res.error_kind = False, "budget"
+                res.error = "budget reached before the spec review"
+                return res
+            rev = do_review(cfg, str(spec), rid, h, stream=stream, default_file="spec.md",
+                            **(dict(budget=review_budget) if review_budget is not None else {}))
             res.review = rev.to_dict()       # it used to be thrown away: blockers could not fail the run
     return res
 
@@ -597,9 +644,11 @@ def spec_path_from(res: StepResult) -> str | None:
 def do_plan(cfg: Config, stack: str, run_id: str | None = None,
             harness: Harness | None = None, stream: bool = True,
             dry_run: bool = False, feature: str | None = None,
-            step_name: str | None = None) -> StepResult:
+            step_name: str | None = None, budget: float | None = None) -> StepResult:
     h = harness or get_harness(cfg)
     rid = ensure_run(cfg, run_id)
+    if _budget_exhausted(budget):
+        return _budget_stop(step_name or "plan", "plan", "the plan")
     fdir = set_active_feature(cfg, find_feature(cfg, feature)) if feature else active_feature(cfg)
     if _slash(h):
         prompt = with_language(prompts.plan_prompt(stack, cfg.root, fdir), cfg)
@@ -611,7 +660,7 @@ def do_plan(cfg: Config, stack: str, run_id: str | None = None,
             f"\n\nRun the Spec Kit planning flow (speckit-plan skill).", cfg)
     return run_step(cfg, h, "plan", prompt, cfg.root, rid, cfg.egm_path(), kind="plan",
                     schema=prompts.SCHEMAS["plan"], stream=stream, dry_run=dry_run,
-                    artifact_name=step_name)
+                    artifact_name=step_name, budget=budget)
 
 
 def resolve_target(cfg: Config, target: str | None, default_file: str = "plan.md") -> Path:
@@ -638,9 +687,12 @@ def do_review(cfg: Config, target: str | None = None, run_id: str | None = None,
               harness: Harness | None = None, profile: str | None = None,
               stage: str = "uninterrupted", stream: bool = True,
               dry_run: bool = False, default_file: str = "plan.md",
-              interactive: bool = False, step_name: str = "review") -> StepResult:
+              interactive: bool = False, step_name: str = "review",
+              budget: float | None = None) -> StepResult:
     h = harness or get_harness(cfg)
     rid = ensure_run(cfg, run_id)
+    if _budget_exhausted(budget):
+        return _budget_stop(step_name, "review", "the review")
     doc = resolve_target(cfg, target, default_file)
     artifact = cfg.runs_dir / rid / "artifacts" / step_name
     egm = cfg.egm_path()
@@ -657,16 +709,19 @@ def do_review(cfg: Config, target: str | None = None, run_id: str | None = None,
         # the agent takes over this terminal: it asks, the operator answers
         return run_interactive(cfg, h, step_name, prompt, cfg.root, rid, egm, dry_run=dry_run)
     return run_step(cfg, h, step_name, prompt, cfg.root, rid, egm, kind="review",
-                    schema=prompts.SCHEMAS["review"], stream=stream, dry_run=dry_run)
+                    schema=prompts.SCHEMAS["review"], stream=stream, dry_run=dry_run,
+                    budget=budget)
 
 
 def do_skill(cfg: Config, skill: str, args: str = "", run_id: str | None = None,
              harness: Harness | None = None, stream: bool = True,
              dry_run: bool = False, feature: str | None = None,
-             step_name: str | None = None) -> StepResult:
+             step_name: str | None = None, budget: float | None = None) -> StepResult:
     """Run any of the remaining Spec Kit skills (constitution, tasks, analyze, ...)."""
     h = harness or get_harness(cfg)
     rid = ensure_run(cfg, run_id)
+    if _budget_exhausted(budget):
+        return _budget_stop(step_name or skill, skill, f"the {skill} step")
     artifact = cfg.runs_dir / rid / "artifacts" / (step_name or skill)
     spec = prompts.SKILL_SPECS[skill]
     fdir = None
@@ -681,7 +736,7 @@ def do_skill(cfg: Config, skill: str, args: str = "", run_id: str | None = None,
             h.name, skill, args, artifact, cfg.egm_path() or cfg.root, cfg.root,
             feature_dir=fdir), cfg)
     res = run_step(cfg, h, skill, prompt, cfg.root, rid, cfg.egm_path(), kind=skill,
-                   stream=stream, dry_run=dry_run, artifact_name=step_name)
+                   stream=stream, dry_run=dry_run, artifact_name=step_name, budget=budget)
     res.writes = spec.get("writes", "")  # type: ignore[attr-defined]
     if skill == "clarify" and fdir is not None and res.ok and not dry_run:
         # the defaults clarify assumed are decisions to look at again afterwards, not reasons to stop
@@ -756,7 +811,8 @@ def do_specify_split(cfg: Config, material: str, run_id: str | None = None,
                      harness: Harness | None = None, stream: bool = True,
                      dry_run: bool = False, max_features: int = 6,
                      review: bool = False, inventory_only: bool = False,
-                     only: list[int] | None = None) -> dict:
+                     only: list[int] | None = None,
+                     budget: float | None = None) -> dict:
     """Split a big brief into independent features and specify each one.
 
     Two calls to the agent: an inventory (JSON) and then one `/speckit-specify` per feature. Spec Kit
@@ -767,6 +823,10 @@ def do_specify_split(cfg: Config, material: str, run_id: str | None = None,
     rid = ensure_run(cfg, run_id)
     out: dict = {"run_id": rid, "harness": h.name, "steps": {}, "features": [], "specs": [],
                  "started": datetime.now().isoformat(timespec="seconds")}
+    if _budget_exhausted(budget):
+        out.update(ok=False, stopped_at="specify", error="budget reached before the split",
+                   error_kind="budget")
+        return out
 
     if only:
         # continue a split that was interrupted: same cut, only the missing features
@@ -785,11 +845,11 @@ def do_specify_split(cfg: Config, material: str, run_id: str | None = None,
         out["inventory_reused"] = norm(cut)
         out["features"] = [f.get("title", "") for _i, f in wanted]
         return _specify_each(cfg, h, rid, wanted, out, stream=stream, review=review,
-                             dry_run=dry_run)
+                             dry_run=dry_run, budget=budget)
 
     inventory = run_step(cfg, h, "specify-split", with_language(prompts.split_prompt(material, max_features, cfg.root), cfg),
                          cfg.root, rid, cfg.egm_path(), schema=prompts.SPLIT_SCHEMA,
-                         stream=stream, dry_run=dry_run, kind="split")
+                         stream=stream, dry_run=dry_run, kind="split", budget=budget)
     out["steps"]["split"] = inventory.to_dict()
     payload = inventory_payload(inventory, cfg)
     features = payload.get("features") or []
@@ -810,19 +870,25 @@ def do_specify_split(cfg: Config, material: str, run_id: str | None = None,
         return out
 
     return _specify_each(cfg, h, rid, list(enumerate(features, start=1)), out,
-                         stream=stream, review=review, dry_run=dry_run)
+                         stream=stream, review=review, dry_run=dry_run,
+                         budget=_budget_left(budget, inventory.cost))
 
 
 def _specify_each(cfg: Config, h: Harness, rid: str, pairs: list[tuple[int, dict]],
                   out: dict, stream: bool = True, review: bool = False,
-                  dry_run: bool = False) -> dict:
+                  dry_run: bool = False, budget: float | None = None) -> dict:
     """One `/speckit-specify` per feature, stopping at the first failure."""
     out["dry_run"] = bool(dry_run)
+    left = budget
     for i, feat in pairs:
+        if _budget_exhausted(left):
+            out.update(stopped_at=f"specify-{i}", error="budget reached before the next specify step",
+                       error_kind="budget")
+            break
         idea = f"{feat.get('title', '')}. {feat.get('description', '')}".strip()
         res = run_step(cfg, h, f"specify-{i}", specify_prompt_for(cfg, h, idea),
                        cfg.root, rid, cfg.egm_path(), schema=prompts.SCHEMAS["specify"],
-                       stream=stream, dry_run=dry_run, kind="specify")
+                       stream=stream, dry_run=dry_run, kind="specify", budget=left)
         out["steps"][f"specify-{i}"] = res.to_dict()
         written = spec_path_from(res) or (latest_feature(cfg.root) or Path()) / "spec.md"
         if not dry_run and Path(written).exists():
@@ -833,10 +899,22 @@ def _specify_each(cfg: Config, h: Harness, rid: str, pairs: list[tuple[int, dict
         if review:
             spec = spec_path_from(res) or (latest_feature(cfg.root) or Path()) / "spec.md"
             if Path(spec).exists():
+                review_budget = _budget_left(left, res.cost)
+                if _budget_exhausted(review_budget):
+                    out.update(stopped_at=f"review-{i}", error="budget reached before the spec review",
+                               error_kind="budget")
+                    break
                 rev = do_review(cfg, str(spec), rid, h, stream=stream, default_file="spec.md",
-                                step_name=f"review-{i}")
+                                step_name=f"review-{i}",
+                                **(dict(budget=review_budget) if review_budget is not None else {}))
                 out["steps"][f"review-{i}"] = rev.to_dict()
-    out["ok"] = all(s.get("ok") for k, s in out["steps"].items() if k != "split") and bool(pairs)
+                left = _budget_left(left, res.cost, rev.cost)
+            else:
+                left = _budget_left(left, res.cost)
+        else:
+            left = _budget_left(left, res.cost)
+    out["ok"] = (not out.get("stopped_at") and bool(pairs)
+                 and all(s.get("ok") for k, s in out["steps"].items() if k != "split"))
     write_json_atomic(cfg.runs_dir / rid / "split.json", out)
     return out
 
@@ -857,10 +935,12 @@ def extract_features(res, cfg: Config | None = None) -> list[dict]:
 
 def do_egm_explore(cfg: Config, kind: str, material: str, run_id: str | None = None,
                    harness: Harness | None = None, stream: bool = True,
-                   dry_run: bool = False) -> StepResult:
+                   dry_run: bool = False, budget: float | None = None) -> StepResult:
     """`egm-brainstorm` / `egm-draft`: exploration before (or beside) a spec, never requirements."""
     h = harness or get_harness(cfg)
     rid = ensure_run(cfg, run_id)
+    if _budget_exhausted(budget):
+        return _budget_stop(kind, kind, "the exploration")
     egm = cfg.egm_path()
     if _slash(h) and not egm:
         raise SystemExit("EGM not found: run `speckfish init` or set egm_root in .speckfish/config.json")
@@ -872,14 +952,17 @@ def do_egm_explore(cfg: Config, kind: str, material: str, run_id: str | None = N
         prompt = with_language(prompts.egm_prompt_for(h.name, kind, material, artifact,
                                                       egm or cfg.root), cfg)
     return run_step(cfg, h, kind, prompt, cfg.root, rid, egm, kind=kind, stream=stream,
-                    dry_run=dry_run)
+                    dry_run=dry_run, budget=budget)
 
 
 def do_drift(cfg: Config, target: str | None = None, run_id: str | None = None,
              harness: Harness | None = None, stream: bool = True,
-             dry_run: bool = False, step_name: str = "drift") -> StepResult:
+             dry_run: bool = False, step_name: str = "drift",
+             budget: float | None = None) -> StepResult:
     h = harness or get_harness(cfg)
     rid = ensure_run(cfg, run_id)
+    if _budget_exhausted(budget):
+        return _budget_stop(step_name, "drift", "the drift check")
     if target:
         d = Path(target)
         if not d.is_absolute():
@@ -900,13 +983,14 @@ def do_drift(cfg: Config, target: str | None = None, run_id: str | None = None,
         prompt = with_language(prompts.egm_prompt_for(h.name, "drift", str(d), artifact,
                                                       egm or cfg.root), cfg)
     return run_step(cfg, h, step_name, prompt, cfg.root, rid, egm, kind="drift",
-                    schema=prompts.SCHEMAS["drift"], stream=stream, dry_run=dry_run)
+                    schema=prompts.SCHEMAS["drift"], stream=stream, dry_run=dry_run,
+                    budget=budget)
 
 
 def do_pipeline(cfg: Config, idea: str, stack: str = "", target: str | None = None,
                 gate: bool = False, with_drift: bool = False, with_tasks: bool = False,
                 with_analyze: bool = False, stream: bool = True,
-                dry_run: bool = False) -> dict:
+                dry_run: bool = False, budget: float | None = None) -> dict:
     """specify → plan → (tasks) → (analyze) → review → (drift), one run, with an optional gate."""
     h = get_harness(cfg)
     rid = ensure_run(cfg, None)
@@ -918,16 +1002,23 @@ def do_pipeline(cfg: Config, idea: str, stack: str = "", target: str | None = No
         plan_of_steps.append(("analyze", "analyze"))
     plan_of_steps.append(("review", "review"))
 
+    left = budget
     for step, kind in plan_of_steps:
+        if _budget_exhausted(left):
+            results.update(ok=False, stopped_at=step, error="budget reached before the next pipeline step",
+                           error_kind="budget")
+            break
         if kind == "idea":
-            res = do_specify(cfg, idea, rid, h, stream, dry_run)
+            res = do_specify(cfg, idea, rid, h, stream, dry_run, budget=left)
         elif kind == "stack":
-            res = do_plan(cfg, stack, rid, h, stream, dry_run)
+            res = do_plan(cfg, stack, rid, h, stream, dry_run, budget=left)
         elif kind == "review":
-            res = do_review(cfg, target, rid, h, stream=stream, dry_run=dry_run)
+            res = do_review(cfg, target, rid, h, stream=stream, dry_run=dry_run,
+                            budget=left)
         else:
-            res = do_skill(cfg, step, "", rid, h, stream, dry_run)
+            res = do_skill(cfg, step, "", rid, h, stream, dry_run, budget=left)
         results["steps"][step] = res.to_dict()
+        left = _budget_left(left, res.cost)
         blocked = bool(res.blockers) if step == "review" else False
         if gate and (not res.ok or blocked):
             results["stopped_at"] = step
@@ -937,11 +1028,16 @@ def do_pipeline(cfg: Config, idea: str, stack: str = "", target: str | None = No
         if results.get("stopped_at"):
             # the gate already stopped the chain: auditing drift now would review a half-built story
             results["drift_skipped"] = f"gate stopped at {results['stopped_at']}"
+        elif _budget_exhausted(left):
+            results.update(ok=False, stopped_at="drift", error="budget reached before drift",
+                           error_kind="budget")
         else:
-            res = do_drift(cfg, run_id=rid, harness=h, stream=stream, dry_run=dry_run)
+            res = do_drift(cfg, run_id=rid, harness=h, stream=stream, dry_run=dry_run,
+                           budget=left)
             results["steps"]["drift"] = res.to_dict()
 
-    results["ok"] = all(s.get("ok") for s in results["steps"].values())
+    if "ok" not in results:
+        results["ok"] = all(s.get("ok") for s in results["steps"].values())
     results.update(run_totals(results["steps"]))
     run_dir = cfg.runs_dir / rid
     write_json_atomic(run_dir / "pipeline.json", results)
