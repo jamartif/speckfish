@@ -103,8 +103,8 @@ def test_copilot_argv(tmp_path):
     cfg = _cfg(tmp_path)
     h = CopilotHarness(cfg)
     prompt = "UNIQUE-COPI-PROMPT"
-    inv = h.build("review", prompt, tmp_path, tmp_path / "art", tmp_path / "egm",
-                  budget=None, timeout=60, schema=None)
+    inv = h.build("implement", prompt, tmp_path, tmp_path / "art", tmp_path / "egm",
+                  budget=45, timeout=60, schema=None)
     a = inv.argv
     assert "-p" in a and "--agent" in a and "--allow-all-tools" in a
     assert "--max-ai-credits" in a and "--output-format" in a
@@ -161,7 +161,7 @@ def test_claude_interactive_argv_has_no_print_flag(tmp_path):
 
 def test_copilot_interactive_argv_has_no_prompt_flag(tmp_path):
     cfg = _cfg(tmp_path)
-    inv = CopilotHarness(cfg).build_interactive("review", "EGM package root: /egm", tmp_path,
+    inv = CopilotHarness(cfg).build_interactive("implement", "EGM package root: /egm", tmp_path,
                                                 tmp_path / "art", tmp_path / "egm")
     assert "-p" not in inv.argv
     assert "--agent" in inv.argv and "egm:egm" in inv.argv
@@ -289,8 +289,8 @@ def test_copilot_reports_dominant_model():
 def test_model_flag_reaches_every_harness(tmp_path):
     cfg = _cfg(tmp_path)
     cfg.model = "claude-sonnet-5-5"
-    for H in (ClaudeHarness, CopilotHarness):
-        inv = H(cfg).build("review", "p", tmp_path, tmp_path / "a", tmp_path / "e",
+    for H, kind in ((ClaudeHarness, "review"), (CopilotHarness, "implement")):
+        inv = H(cfg).build(kind, "p", tmp_path, tmp_path / "a", tmp_path / "e",
                            budget=None, timeout=60, schema=None)
         assert "--model" in inv.argv and "claude-sonnet-5-5" in inv.argv
     inv = CodexHarness(cfg).build("review", "p", tmp_path, tmp_path / "a", tmp_path / "e",

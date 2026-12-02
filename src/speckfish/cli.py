@@ -1652,7 +1652,7 @@ def main(argv: list[str] | None = None) -> int:
             emit({"error": msg}, args.json, f"ERROR: {msg}")
             return EXIT_ENV
         cfg.permissions = args.permissions
-        cfg.permissions_source = "user"
+        cfg.permission_source = "user"
     if args.model:
         if not valid_model(args.model):
             msg = f"{args.model!r} is not a model name (letters, digits and . _ : / @ + - only)"

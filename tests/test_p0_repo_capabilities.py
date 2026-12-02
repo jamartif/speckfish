@@ -67,7 +67,7 @@ def test_config_saves_capabilities_in_the_users_home_not_the_repo(tmp_path):
     assert C.main(["--root", str(tmp_path), "config", "permissions=open"]) == C.EXIT_OK
     assert C.main(["--root", str(tmp_path), "config", "harness=copilot"]) == C.EXIT_OK
     cfg = Config.load(tmp_path)
-    assert (cfg.permissions, cfg.permissions_source) == ("open", "user")
+    assert (cfg.permissions, cfg.permission_source) == ("open", "user")
     assert (cfg.harness, cfg.harness_source) == ("copilot", "user")
     stored = json.loads((tmp_path / ".speckfish" / "config.json").read_text(encoding="utf-8"))
     assert not {"permissions", "harness", "fallback"} & set(stored)

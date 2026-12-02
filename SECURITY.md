@@ -40,7 +40,9 @@ limit what an injected instruction can do.
 - **`implement` and the Spec Kit steps (`specify`, `plan`, `tasks`, `analyze`, …) keep a shell.** Spec Kit's
   skills run their own scripts through it, and `implement` has to build and test your code. A prompt-injected
   agent in those steps can run commands as you.
-- **Copilot and Codex are not scoped per step.** Copilot runs with `--allow-all-tools --allow-all-paths`.
+- **Copilot is limited to `implement`.** Its CLI always runs with `--allow-all-tools --allow-all-paths`,
+  so `review`, `drift`, `split` and other non-implement steps reject it with exit 3; a fallback to Copilot in
+  one of those steps is rejected too. Codex is not scoped per step either.
 - **The allow-list is not a restriction.** Verified with the real Claude CLI: `--allowedTools` only
   pre-approves; what actually removes a tool is a deny rule. Do not rely on narrowing `Bash(...)` patterns.
 - It does not inspect what the agent writes. Review the diff of `implement` like any other change.

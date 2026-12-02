@@ -227,7 +227,7 @@ class Config:
     permissions_in_repo: str = field(default="", repr=False)        # runtime only: the repo asked for it, never obeyed
     harness_source: str = field(default="auto", repr=False)         # runtime only: user | auto
     fallback_source: str = field(default="auto", repr=False)        # runtime only: user | auto
-    permissions_source: str = field(default="auto", repr=False)     # runtime only: user | auto
+    permission_source: str = field(default="auto", repr=False)      # runtime only: user | auto (repo values are ignored)
     unsafe: bool = False          # allow an agent that runs with no sandbox (codex): from ~/.speckfish, --unsafe or env
     unsafe_in_repo: bool = field(default=False, repr=False)         # runtime only: the repo's config asked for it
     keep_runs: int = 50           # old run folders deleted after each command (0 = never)
@@ -316,7 +316,7 @@ class Config:
             cfg.fallback, cfg.fallback_source = saved_f, "user"
         saved_p = project_choice("permissions", root)
         if saved_p in PERMISSIONS:
-            cfg.permissions, cfg.permissions_source = saved_p, "user"
+            cfg.permissions, cfg.permission_source = saved_p, "user"
         env_h = os.environ.get("SPECKFISH_HARNESS")
         if env_h:
             cfg.harness, cfg.harness_source = env_h, "user"
@@ -344,7 +344,7 @@ class Config:
         data.pop("permissions_in_repo", None)
         data.pop("harness_source", None)
         data.pop("fallback_source", None)
-        data.pop("permissions_source", None)
+        data.pop("permission_source", None)
         data.pop("verify", None)                 # consent, like unsafe: ~/.speckfish/verify.json
         data.pop("verify_in_repo", None)
         data.pop("verify_consent_hash", None)

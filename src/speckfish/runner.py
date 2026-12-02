@@ -18,7 +18,7 @@ from typing import Any
 
 from . import decisions, proctree
 from .config import Config, agent_env, env_number, is_windows, norm
-from .harnesses import Harness, StepInvocation
+from .harnesses import CopilotPolicyError, Harness, StepInvocation, copilot_allowed
 from .registry import missing_output
 from .store import file_lock, read_json_retry, write_json_atomic
 from .workspace import _git_dirty, feature_dir, git_snapshot, task_progress  # noqa: F401  (re-exported)
@@ -625,6 +625,7 @@ def write_meta(cfg: Config, harness: Harness, inv: StepInvocation, prompt: str, 
         "ok": res.ok, "exit_code": res.exit_code, "duration_s": res.duration_s, "suspended_s": res.suspended_s,
         "cost": res.cost, "cost_unit": res.cost_unit, "model": res.model,
         "harness": harness.name, "harness_version": _agent_version(harness),
+        "permission_source": getattr(cfg, "permission_source", "auto"),
         "argv": argv,
         "prompt_via": ("stdin" if getattr(inv, "stdin", None) is not None else
                        "file" if getattr(inv, "prompt_file", None) else "argv"),
@@ -673,13 +674,15 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
     from . import trust
     from .registry import timeout_key
 
+    kind = kind or step_kind(_base_step(cfg, step))
+    if harness.name == "copilot" and not copilot_allowed(kind):
+        raise CopilotPolicyError(kind)
     trust.require(cfg, egm_root)             # before anything is created or launched
     if not dry_run:
-        require_skill(harness, cwd, kind or step_kind(_base_step(cfg, step)))
+        require_skill(harness, cwd, kind)
     run_dir = run_dir_for(cfg, run_id)
     # a batch runs the same step once per feature: each one needs its own folder and log or they overwrite
     label = artifact_name or step
-    kind = kind or step_kind(_base_step(cfg, step))
     artifact_dir = run_dir / "artifacts" / label
     artifact_dir.mkdir(parents=True, exist_ok=True)
     # the timeout belongs to the kind of step, not to its label
@@ -782,11 +785,14 @@ def run_interactive(cfg: Config, harness: Harness, step: str, prompt: str, cwd: 
     interactive session and that it must ask every open question.
     """
     from . import trust
+    kind = step_kind(_base_step(cfg, step))
+    if harness.name == "copilot" and not copilot_allowed(kind):
+        raise CopilotPolicyError(kind)
     trust.require(cfg, egm_root)
     run_dir = run_dir_for(cfg, run_id)
     artifact_dir = run_dir / "artifacts" / step
     artifact_dir.mkdir(parents=True, exist_ok=True)
-    inv = harness.build_interactive(kind=step, prompt=prompt, cwd=cwd,
+    inv = harness.build_interactive(kind=kind, prompt=prompt, cwd=cwd,
                                     artifact_dir=artifact_dir, egm_root=egm_root)
     if dry_run:
         return StepResult(step=step, ok=True, exit_code=0, duration_s=0.0, interactive=True,

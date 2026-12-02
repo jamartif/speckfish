@@ -187,7 +187,7 @@ def test_codex_takes_the_prompt_on_stdin_not_in_argv(tmp_path):
 
 def test_copilot_takes_a_long_prompt_from_a_private_file(tmp_path):
     secret = "COPILOT-FILE-PROMPT-" + "x" * 40_000
-    inv = CopilotHarness(_cfg(tmp_path)).build("plan", secret, tmp_path, tmp_path / "art", None, None, 60, None)
+    inv = CopilotHarness(_cfg(tmp_path)).build("implement", secret, tmp_path, tmp_path / "art", None, None, 60, None)
     assert inv.stdin is None and inv.prompt_file
     assert not any("COPILOT-FILE-PROMPT" in arg for arg in inv.argv)
     assert inv.prompt_file in inv.argv[inv.argv.index("-p") + 1]
@@ -236,8 +236,8 @@ def test_codex_dry_run_shows_the_stdin_prompt_instead_of_argv(tmp_path):
 def test_copilot_dry_run_shows_the_private_prompt_file(tmp_path):
     cfg = _cfg(tmp_path)
     prompt = "COPILOT-DRY-RUN-PROMPT-" + "x" * 40_000
-    res = R.run_step(cfg, CopilotHarness(cfg), "plan", prompt, tmp_path, "rid", None,
-                     dry_run=True, kind="plan")
+    res = R.run_step(cfg, CopilotHarness(cfg), "implement", prompt, tmp_path, "rid", None,
+                     dry_run=True, kind="implement")
     assert "--- prompt (file:" in res.log and prompt in res.log
     assert prompt not in res.log.split("--- prompt (file:")[0]
     assert not (cfg.runs_dir / "rid" / "artifacts" / "plan" / "prompt.txt").exists()
@@ -253,12 +253,12 @@ def test_budget_flags_coexist_with_each_prompt_transport(tmp_path):
     assert "--max-budget-usd" in argv and "3.75" in argv
     assert prompt not in argv and prompt in delivered
 
-    copilot = R.run_step(cfg, CopilotHarness(cfg), "plan", prompt, tmp_path, "copilot", None,
-                         budget=45, dry_run=True, kind="plan")
+    copilot = R.run_step(cfg, CopilotHarness(cfg), "implement", prompt, tmp_path, "copilot", None,
+                         budget=45, dry_run=True, kind="implement")
     argv, delivered = copilot.log.split("--- prompt (file:", 1)
     assert "--max-ai-credits" in argv and "45" in argv
     assert prompt not in argv and prompt in delivered
-    assert not (cfg.runs_dir / "copilot" / "artifacts" / "plan" / "prompt.txt").exists()
+    assert not (cfg.runs_dir / "copilot" / "artifacts" / "implement" / "prompt.txt").exists()
 
 
 class PromptFileHarness:

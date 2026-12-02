@@ -459,10 +459,12 @@ def test_clean_runs_with_a_negative_keep_deletes_nothing_it_should_not(tmp_path)
 
 def test_copilot_uses_the_budget_it_is_given(tmp_path):
     from speckfish.harnesses import CopilotHarness
-    h = CopilotHarness(_cfg(tmp_path))
-    inv = h.build("review", "p", tmp_path, tmp_path, None, 45, 600, None)
+    cfg = _cfg(tmp_path)
+    cfg.budgets["copilot"]["implement"] = 30
+    h = CopilotHarness(cfg)
+    inv = h.build("implement", "p", tmp_path, tmp_path, None, 45, 600, None)
     assert inv.argv[inv.argv.index("--max-ai-credits") + 1] == "45"
-    inv = h.build("review", "p", tmp_path, tmp_path, None, None, 600, None)
+    inv = h.build("implement", "p", tmp_path, tmp_path, None, None, 600, None)
     assert inv.argv[inv.argv.index("--max-ai-credits") + 1] == "30"      # the configured default
 
 
