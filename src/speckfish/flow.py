@@ -9,6 +9,8 @@ import contextlib
 import json
 import re
 import sys
+import threading
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from datetime import datetime
 from pathlib import Path
 
@@ -848,44 +850,51 @@ class Budget:
         self.unit = unit
         self.counted = 0.0
         self.other: dict[str, float] = {}
+        self._lock = threading.Lock()
 
     @property
     def spent(self) -> float:
-        return self.counted
+        with self._lock:
+            return self.counted
 
     @spent.setter
     def spent(self, value: float) -> None:
-        self.counted = float(value)
+        with self._lock:
+            self.counted = float(value)
 
     def add_cost(self, cost, unit: str | None) -> None:
         if not cost:
             return
         unit = unit or "usd"
-        if self.unit is None:
-            self.unit = unit
-        if unit == self.unit:
-            self.counted += float(cost)
-        else:
-            self.other[unit] = self.other.get(unit, 0.0) + float(cost)
+        with self._lock:
+            if self.unit is None:
+                self.unit = unit
+            if unit == self.unit:
+                self.counted += float(cost)
+            else:
+                self.other[unit] = self.other.get(unit, 0.0) + float(cost)
 
     def add(self, res: StepResult) -> None:
         self.add_cost(res.cost, res.cost_unit)
 
     def remaining_for(self, unit: str | None) -> float | None:
         """What this harness may still spend, or None when it has no enforceable cap in this unit."""
-        if not self.limit or not unit:
-            return None
-        if self.unit is not None and self.unit != unit:
-            return None
-        return max(0.0, float(self.limit) - self.counted)
+        with self._lock:
+            if not self.limit or not unit:
+                return None
+            if self.unit is not None and self.unit != unit:
+                return None
+            return max(0.0, float(self.limit) - self.counted)
 
     @property
     def exhausted(self) -> bool:
-        return bool(self.limit) and self.counted >= self.limit
+        with self._lock:
+            return bool(self.limit) and self.counted >= self.limit
 
     def describe(self) -> str:
-        unit = f" {self.unit}" if self.unit else ""
-        return f"budget of {self.limit:g}{unit} reached ({self.counted:.2f} spent)"
+        with self._lock:
+            unit = f" {self.unit}" if self.unit else ""
+            return f"budget of {self.limit:g}{unit} reached ({self.counted:.2f} spent)"
 
 
 def _step_budget(budget: Budget, harness) -> float | None:
@@ -1069,7 +1078,8 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
           chunk: int = CHUNK_DEFAULT,
           drift: bool = True, max_rounds: int = 2, majors: bool = False,
           budget: float | None = None, fallback: str | None = None, harness=None,
-          stream: bool = True, dry_run: bool = False, init: bool = True) -> dict:
+          stream: bool = True, dry_run: bool = False, init: bool = True,
+          jobs: int = 1) -> dict:
     """idea -> specs -> plans -> tasks -> reviewed design (-> code -> drift), resumable."""
     h = harness or S.get_harness(cfg)
     rid = S.ensure_run(cfg, None)
@@ -1110,13 +1120,28 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
     elif idea.strip():
         out["note"] = "features already exist: resuming them (the idea was not specified again)"
 
-    for f in S.features_with_spec(cfg):
+    def run_feature(f: Path) -> tuple[dict, dict]:
         result = advance(cfg, f, rid, h, implement=implement, analyze=analyze, drift=drift,
                          stack=stack, max_rounds=max_rounds, majors=majors, fallback=fallback,
                          chunk=chunk, budget=meter, stream=stream, dry_run=dry_run)
         st = feature_state(cfg, f)
         result["state"] = {k: st[k] for k in ("spec", "plan", "tasks", "tasks_done", "tasks_total",
                                               "tasks_manual", "blockers", "review_current")}
+        return result, st
+
+    features = S.features_with_spec(cfg)
+    jobs = max(1, int(jobs))
+    if jobs == 1 or dry_run or len(features) < 2:
+        completed = [(f, *run_feature(f)) for f in features]
+    else:
+        with ThreadPoolExecutor(max_workers=jobs, thread_name_prefix="speckfish-feature") as pool:
+            futures = {f: pool.submit(run_feature, f) for f in features}
+            by_future = {future: f for f, future in futures.items()}
+            by_feature = {by_future[future]: future.result()
+                          for future in as_completed(futures.values())}
+        completed = [(f, *by_feature[f]) for f in features]
+
+    for f, result, st in completed:
         out["features"][f.name] = result
         if st["blockers"]:
             out["blockers"] += int(st["blockers"])

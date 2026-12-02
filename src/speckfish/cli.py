@@ -233,6 +233,13 @@ def _non_negative(value: str) -> int:
     return n
 
 
+def _positive_int(value: str) -> int:
+    n = int(value)
+    if n < 1:
+        raise argparse.ArgumentTypeError("must be 1 or more")
+    return n
+
+
 def add_feature_selection(sp) -> None:
     """The same resume flags everywhere: one feature, a list, a range, or all of them."""
     sp.add_argument("--all-features", action="store_true",
@@ -600,6 +607,8 @@ def build_parser() -> argparse.ArgumentParser:
                     help="cut the brief into independent features (automatic for a long brief)")
     sp.add_argument("--no-split", dest="split", action="store_false", help="never cut the brief")
     sp.add_argument("--max-features", type=int, default=6)
+    sp.add_argument("--jobs", type=_positive_int, default=1,
+                    help="features to advance in parallel (default: 1)")
     sp.add_argument("--budget", type=float, default=None,
                     help="stop before a step once this much was spent (usd or credits)")
     sp.add_argument("--no-init", action="store_true", help="do not run init when .specify is missing")
@@ -1520,6 +1529,7 @@ def cmd_go(run: Run) -> int:
         return refused
     out = flow.do_go(run.cfg, args.description, stack=args.stack, split=args.split,
                      max_features=args.max_features, budget=args.budget,
+                     jobs=args.jobs,
                      fallback=getattr(args, "fallback", None), harness=run.harness(),
                      stream=run.stream, dry_run=args.dry_run, init=not args.no_init,
                      **_flow_options(args))

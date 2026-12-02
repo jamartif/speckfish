@@ -5,6 +5,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **`go --jobs N` advances independent features with bounded concurrency.** The default remains one at a
+  time; `--jobs 2` starts two feature workers, and the shared budget counters are thread-safe. Output and
+  `go.json` still follow feature order.
 - **Run files are private from the moment they are created.** On POSIX, `.speckfish`, runs, logs,
   artifacts and evidence folders are `0700`; logs, prompts, evidence, `state.json`, result and metadata
   files, and their atomic temporaries are opened `0600` before any content is written. Windows relies on
