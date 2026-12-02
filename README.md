@@ -1152,6 +1152,9 @@ queue and then get cancelled without executing a step — that says nothing abou
 `tests/test_e2e_fake_harness.py` runs `go` and `next` through the real CLI, runner and validators with a
 fake harness that writes the expected artifacts, without invoking an agent or the network.
 
+The former smoke suite is split by area under `tests/test_smoke_*.py` (CLI, editors, split, output,
+feature batches, and the `go`/`next` flow), so a failure names the subsystem instead of one large file.
+
 Branch → pull request → checks → squash merge. Details, including how a release is cut, are in
 [CONTRIBUTING.md](CONTRIBUTING.md).
 
