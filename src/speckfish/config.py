@@ -49,6 +49,43 @@ def _accepted(kind: str, root: Path) -> bool:
     return isinstance(data, dict) and str(Path(root).resolve()) in (data.get("projects") or {})
 
 
+HARNESSES = ("auto", "claude", "copilot", "codex")
+PERMISSIONS = ("scoped", "open")
+
+
+def valid_harness(name: object) -> bool:
+    return isinstance(name, str) and name in HARNESSES
+
+
+def valid_fallback(name: object) -> bool:
+    return name in ("", "none", "claude", "copilot", "codex")
+
+
+def project_choice(kind: str, root: Path) -> str:
+    """A capability the person chose for this project, kept in their own folder.
+
+    `harness`, `fallback` and `permissions` travel with a clone when they live in `.speckfish/config.json`;
+    a repository cannot choose which agent may run or how much of the machine it can touch.
+    """
+    data = read_json_cached(_consent_file(kind))
+    projects = data.get("projects") if isinstance(data, dict) else None
+    value = (projects or {}).get(str(Path(root).resolve()))
+    return value if isinstance(value, str) else ""
+
+
+def set_project_choice(kind: str, root: Path, value: str | None) -> Path:
+    path = _consent_file(kind)
+    data = read_json_cached(path)
+    projects = dict(data.get("projects") or {}) if isinstance(data, dict) else {}
+    key = str(Path(root).resolve())
+    if value:
+        projects[key] = value
+    else:
+        projects.pop(key, None)
+    write_json_atomic(path, {"projects": projects})
+    return path
+
+
 def unsafe_accepted(root: Path) -> bool:
     """Has the person running speckfish accepted an agent with no sandbox for this project?
 
@@ -157,8 +194,14 @@ class Config:
     model: str = ""
     profile: str = "speckit"
     language: str = "en"
-    fallback: str = ""            # second agent CLI for a step that stops on quota/auth
-    permissions: str = "scoped"   # scoped: read-only steps get no shell | open: every step gets every tool
+    fallback: str = ""            # second agent CLI for a step that stops on quota/auth (from ~/.speckfish or --fallback)
+    permissions: str = "scoped"   # scoped: read-only steps get no shell | open: every step gets every tool (from ~/.speckfish or --permissions)
+    harness_in_repo: str = field(default="", repr=False)            # runtime only: the repo asked for it, never obeyed
+    fallback_in_repo: str = field(default="", repr=False)           # runtime only: the repo asked for it, never obeyed
+    permissions_in_repo: str = field(default="", repr=False)        # runtime only: the repo asked for it, never obeyed
+    harness_source: str = field(default="auto", repr=False)         # runtime only: user | auto
+    fallback_source: str = field(default="auto", repr=False)        # runtime only: user | auto
+    permissions_source: str = field(default="auto", repr=False)     # runtime only: user | auto
     unsafe: bool = False          # allow an agent that runs with no sandbox (codex): from ~/.speckfish, --unsafe or env
     unsafe_in_repo: bool = field(default=False, repr=False)         # runtime only: the repo's config asked for it
     keep_runs: int = 50           # old run folders deleted after each command (0 = never)
@@ -202,10 +245,17 @@ class Config:
             # could never reach an existing project: drop that block once and migrate
             if int(data.get("schema") or 1) < cls.SCHEMA:
                 data.pop("timeouts", None)
-            for k in ("harness", "egm_root", "specify", "model", "profile", "language", "fallback",
-                  "permissions", "env_allowlist", "fullscreen", "require_tools", "skip_tools", "risk_paths"):
+            for k in ("egm_root", "specify", "model", "profile", "language",
+                  "env_allowlist", "fullscreen", "require_tools", "skip_tools", "risk_paths"):
                 if k in data:
                     setattr(cfg, k, data[k])
+            # capabilities arrive with the clone: read them to explain what was ignored, never apply them
+            if valid_harness(data.get("harness")):
+                cfg.harness_in_repo = data["harness"]
+            if valid_fallback(data.get("fallback")) and data["fallback"] != "none":
+                cfg.fallback_in_repo = data["fallback"]
+            if data.get("permissions") in PERMISSIONS:
+                cfg.permissions_in_repo = data["permissions"]
             cfg.unsafe_in_repo = data.get("unsafe") is True          # read, never obeyed
             if cfg.model and not valid_model(cfg.model):
                 cfg.model = ""                                       # a repo cannot slip an option in here
@@ -229,9 +279,18 @@ class Config:
         env_allow = os.environ.get("SPECKFISH_VERIFY_ENV_ALLOWLIST")
         if env_allow:
             cfg.verify_env_allowlist = env_allow
+        saved_h = project_choice("harness", root)
+        if valid_harness(saved_h):
+            cfg.harness, cfg.harness_source = saved_h, "user"
+        saved_f = project_choice("fallback", root)
+        if valid_fallback(saved_f) and saved_f not in ("", "none"):
+            cfg.fallback, cfg.fallback_source = saved_f, "user"
+        saved_p = project_choice("permissions", root)
+        if saved_p in PERMISSIONS:
+            cfg.permissions, cfg.permissions_source = saved_p, "user"
         env_h = os.environ.get("SPECKFISH_HARNESS")
         if env_h:
-            cfg.harness = env_h
+            cfg.harness, cfg.harness_source = env_h, "user"
         env_e = os.environ.get("SPECKFISH_EGM_ROOT")
         if env_e:
             cfg.egm_root = env_e
@@ -248,6 +307,15 @@ class Config:
         data.pop("egm_root_from_env", None)
         data.pop("unsafe", None)                 # consent lives in ~/.speckfish, not in a file that gets cloned
         data.pop("unsafe_in_repo", None)
+        data.pop("harness", None)                # capabilities live in ~/.speckfish/{harness,fallback,permissions}.json
+        data.pop("fallback", None)
+        data.pop("permissions", None)
+        data.pop("harness_in_repo", None)
+        data.pop("fallback_in_repo", None)
+        data.pop("permissions_in_repo", None)
+        data.pop("harness_source", None)
+        data.pop("fallback_source", None)
+        data.pop("permissions_source", None)
         data.pop("verify", None)                 # consent, like unsafe: ~/.speckfish/verify.json
         data.pop("verify_in_repo", None)
         data.pop("verify_env_allowlist", None)   # the allowlist lives in ~/.speckfish/verify-env.json

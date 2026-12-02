@@ -11,6 +11,11 @@ Every release is published with the wheel, the source distribution and `SHA256SU
   `~/.speckfish/verify-env.json`, never in the clone. Output is drained in a thread and capped at 200 KB,
   the command shown is stripped of ANSI/OSC and control characters, and `--yes` is documented as a prompt
   bypass, not a sandbox. The evidence log keeps the original command and text.
+- **A cloned repository cannot choose its agent, fallback or permissions.** `harness`, `fallback` and
+  `permissions` in `.speckfish/config.json` are ignored with a visible note. Choose them with `--harness`,
+  `--fallback`, `--permissions`, or `speckfish config`, which stores them per project in
+  `~/.speckfish/{harness,fallback,permissions}.json`; `Config.save()` never writes them into the repository.
+  `--fallback copilot` warns that Copilot runs with all tools and paths.
 - **`--budget` now caps the agent call in progress.** The remaining chain budget is passed through every
   `do_*` step (including reconcile and chunk review/fix) as the next step's cap: Claude gets
   `--max-budget-usd` and Copilot `--max-ai-credits`. The remainder is only used in the budget's unit, so a
