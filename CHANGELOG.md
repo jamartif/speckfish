@@ -5,6 +5,10 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Run files are private from the moment they are created.** On POSIX, `.speckfish`, runs, logs,
+  artifacts and evidence folders are `0700`; logs, prompts, evidence, `state.json`, result and metadata
+  files, and their atomic temporaries are opened `0600` before any content is written. Windows relies on
+  the owner ACL instead of POSIX mode bits, and project files outside `.speckfish` keep their mode.
 - **A chunk review keeps its rounds and findings inside that run.** Ledger scopes now include the run id
   (`<feature>/<run>/chunk-<n>`), so a later run's `chunk-1` cannot inherit an earlier run's rounds. Decision
   queues and generated editor files are written atomically; if a queue cannot be restored after an agent

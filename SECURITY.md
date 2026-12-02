@@ -33,6 +33,7 @@ limit what an injected instruction can do.
 | `@file` sends a file you did not mean to | `@file` only reads inside the project (symlinks resolved); `--allow-outside-root` overrides it. The content is fenced with a random delimiter and labelled as data | `prompts.read_input` |
 | The prompt is visible to other users (`ps`) | Claude takes the prompt on **stdin**, not in argv | `harnesses.ClaudeHarness` |
 | Run logs hold full transcripts and end up in git | `init` adds `.speckfish/` (and `vendor/egm/`) to `.gitignore`; `doctor` warns when it is not ignored | `steps.ensure_gitignore` |
+| Run logs, prompts and evidence are readable by other local users | On POSIX, `.speckfish` and its run folders are created `0700`; logs, prompts, state, result, metadata, evidence and atomic temporaries are opened `0600` before writing. Windows has no POSIX mode bits: it relies on the owner ACL of the directories and files | `store.secure_dir`, `store.secure_open`, `store.write_json_atomic`, `runner.execute` |
 | A pasted description runs in a shell (VS Code tasks) | The generated tasks use `"type": "process"`: each argument is passed untouched | `editors.tasks_json` |
 | Supply chain of the project itself | GitHub Actions pinned to commit SHAs, least-privilege `permissions`, Dependabot, and build provenance attestations on releases | `.github/` |
 
