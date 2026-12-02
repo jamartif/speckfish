@@ -388,7 +388,7 @@ def exit_for(res: dict) -> int:
     return EXIT_OK
 
 
-GLOBAL_FLAGS_VALUE = {"--root", "--harness", "--model", "--fallback", "--permissions"}
+GLOBAL_FLAGS_VALUE = {"--root", "--harness", "--model", "--fallback", "--permissions", "--allow-shell"}
 GLOBAL_FLAGS_BOOL = {"--json", "--stream", "--quiet", "--dry-run", "--unsafe", "--allow-outside-root",
                      "--verbose"}
 
@@ -412,7 +412,8 @@ def normalize_argv(argv: list[str]) -> list[str]:
             head.append(a)
             i += 1
             continue
-        if a.startswith("--root=") or a.startswith("--harness=") or a.startswith("--permissions="):
+        if (a.startswith("--root=") or a.startswith("--harness=") or a.startswith("--permissions=")
+                or a.startswith("--allow-shell=")):
             head.append(a)
             i += 1
             continue
@@ -431,6 +432,8 @@ def build_parser() -> argparse.ArgumentParser:
                         help="if a step stops for quota/auth, retry it once with this harness")
     common.add_argument("--permissions", default=None,
                         help="scoped (default) or open: this run may use every tool at every step")
+    common.add_argument("--allow-shell", default=None,
+                        help="comma list of step kinds allowed to use a shell for this run, e.g. plan,tasks")
     common.add_argument("--model", default=None,
                         help="model passed to the agent CLI (default: the CLI's own choice)")
     common.add_argument("--unsafe", action="store_true",
@@ -1182,7 +1185,7 @@ def cmd_config(run: Run) -> int:
         key = key.strip()
         allowed = {"harness", "model", "profile", "egm_root", "specify", "language", "fallback",
                    "permissions", "unsafe", "env_allowlist", "keep_runs", "fullscreen", "require_tools", "skip_tools",
-                   "verify", "verify_timeout", "verify_env_allowlist", "risk_paths"}
+                   "verify", "verify_timeout", "verify_env_allowlist", "allow_shell", "risk_paths"}
         if key.startswith("timeout."):
             step = key.split(".", 1)[1]
             if not value.strip().isdigit():
@@ -1239,6 +1242,16 @@ def cmd_config(run: Run) -> int:
             run.emit({"saved": norm(path), key: value},
                      f"saved {key}={value} for this project in ~/.speckfish/verify-env.json "
                      f"(not in the repository)")
+            return EXIT_OK
+        if key == "allow_shell":
+            from .config import set_shell_choices
+            kinds = frozenset(x.strip() for x in value.split(",") if x.strip())
+            path = set_shell_choices(cfg.root, kinds)
+            cfg.allowed_shell = kinds
+            cfg.save()
+            run.emit({"saved": norm(path), key: sorted(kinds)},
+                     f"saved allow_shell={','.join(sorted(kinds)) or 'none'} for this project in "
+                     f"~/.speckfish/shell.json (not in the repository)")
             return EXIT_OK
         if key in ("harness", "fallback", "permissions"):
             stored = "" if (key == "permissions" and value == "scoped") or value in ("", "none") else value
@@ -1653,6 +1666,9 @@ def main(argv: list[str] | None = None) -> int:
             return EXIT_ENV
         cfg.permissions = args.permissions
         cfg.permission_source = "user"
+    if args.allow_shell:
+        kinds = frozenset(x.strip() for x in args.allow_shell.split(",") if x.strip())
+        cfg.allowed_shell = frozenset(set(cfg.allowed_shell) | set(kinds))
     if args.model:
         if not valid_model(args.model):
             msg = f"{args.model!r} is not a model name (letters, digits and . _ : / @ + - only)"
