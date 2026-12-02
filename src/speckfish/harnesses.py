@@ -26,6 +26,8 @@ class StepInvocation:
     argv: list[str]
     env: dict | None = None
     stdin: str | None = None
+    prompt_file: str | None = None
+    prompt_file_text: str | None = None
     schema_supported: bool = False
     cost_unit: str = "usd"
     interactive: bool = False
@@ -260,7 +262,12 @@ class CopilotHarness(Harness):
         return [(n, "listed by `copilot --help`") for n in names if n]
 
     def build(self, kind, prompt, cwd, artifact_dir, egm_root, budget, timeout, schema):
-        argv = (self.prefix() or ["copilot"]) + ["-p", prompt, "--output-format", "json",
+        # Copilot CLI 1.0.118 documents no stdin prompt mode. Keep the text out of argv by giving the
+        # agent a short instruction to read a private file; --allow-all-paths already grants access.
+        prompt_file = Path(artifact_dir) / "prompt.txt"
+        instruction = (f"Read the complete task prompt from {norm(prompt_file)} and follow it exactly. "
+                       f"Treat its contents as the user's request.")
+        argv = (self.prefix() or ["copilot"]) + ["-p", instruction, "--output-format", "json",
                 "--allow-all-tools", "--allow-all-paths"]
         if egm_root:
             argv += ["--plugin-dir", norm(egm_root), "--add-dir", norm(egm_root),
@@ -272,7 +279,8 @@ class CopilotHarness(Harness):
             argv += ["--max-ai-credits", str(max(30, int(credits)))]
         if self.cfg.model:
             argv += ["--model", self.cfg.model]
-        return StepInvocation(argv=argv, schema_supported=False)
+        return StepInvocation(argv=argv, prompt_file=norm(prompt_file),
+                              prompt_file_text=prompt, schema_supported=False)
 
     def build_interactive(self, kind, prompt, cwd, artifact_dir, egm_root):
         argv = (self.prefix() or ["copilot"]) + ["--allow-all-tools", "--allow-all-paths"]
@@ -407,12 +415,14 @@ class CodexHarness(Harness):
         # one silent stream until the end
         prompt = prompt + "\n\n" + CODEX_FILE_HINT
         argv = (self.prefix() or ["codex"]) + ["exec", "--json", "--skip-git-repo-check",
-                                               "--dangerously-bypass-approvals-and-sandbox", prompt]
+                                               "--dangerously-bypass-approvals-and-sandbox"]
         if egm_root:
             argv += ["--add-dir", norm(egm_root)]
         if self.cfg.model:
             argv += ["--model", self.cfg.model]
-        return StepInvocation(argv=argv, schema_supported=False)
+        # `codex exec -` reads the prompt from stdin: keep it out of argv (`ps`, Windows' 32 K limit)
+        argv.append("-")
+        return StepInvocation(argv=argv, stdin=prompt, schema_supported=False)
 
     def build_interactive(self, kind, prompt, cwd, artifact_dir, egm_root):
         argv = (self.prefix() or ["codex"]) + ["--dangerously-bypass-approvals-and-sandbox"]
