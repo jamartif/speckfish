@@ -113,6 +113,12 @@ def test_implement_needs_confirmation_and_then_adds_yes(tmp_path):
     assert c.argvs() == [["implement", "--yes"]]
 
 
+def test_implement_all_keeps_the_flag_and_adds_yes(tmp_path):
+    c = Console(tmp_path, ["/implement --all", "s", "/exit"])
+    c.shell.run()
+    assert c.argvs() == [["implement", "--yes", "--all"]]
+
+
 def test_go_with_implement_is_confirmed_too(tmp_path):
     c = Console(tmp_path, ["/go an idea --implement", "n", "/exit"])
     c.shell.run()
