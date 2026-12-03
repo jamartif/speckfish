@@ -398,8 +398,9 @@ class CodexHarness(Harness):
              "Read-only steps use `-s read-only`, writing steps `-s workspace-write`; implement keeps "
              "the explicit `--dangerously-bypass-approvals-and-sandbox` policy.")
 
+    # review and drift write Markdown reports under the artifact directory, so they need workspace-write.
     READ_ONLY_STEPS: ClassVar[frozenset[str]] = frozenset({
-        "analyze", "audit", "drift", "review", "split",
+        "analyze", "audit", "split",
     })
 
     def binary(self):

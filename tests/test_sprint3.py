@@ -79,7 +79,7 @@ def test_the_permissions_line_says_what_the_agent_gets(tmp_path):
     claude = ClaudeHarness(_cfg(tmp_path))
     assert "no Bash, PowerShell" in claude.permissions("review")
     assert "includes a shell" in claude.permissions("implement")
-    assert "read-only sandbox" in CodexHarness(_cfg(tmp_path)).permissions("review")
+    assert "workspace-write sandbox" in CodexHarness(_cfg(tmp_path)).permissions("review")
     assert "workspace-write sandbox" in CodexHarness(_cfg(tmp_path)).permissions("plan")
     assert "NO sandbox" in CodexHarness(_cfg(tmp_path)).permissions("implement")
     assert "all tools" in CopilotHarness(_cfg(tmp_path)).permissions("review")

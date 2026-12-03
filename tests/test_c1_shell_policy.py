@@ -67,7 +67,7 @@ def test_repo_cannot_grant_shell_consent(tmp_path):
     assert Config.load(tmp_path).allowed_shell == frozenset()
 
 
-@pytest.mark.parametrize("kind", ["analyze", "audit", "review", "drift", "split"])
+@pytest.mark.parametrize("kind", ["analyze", "audit", "split"])
 def test_codex_read_steps_use_the_read_only_sandbox(tmp_path, kind):
     inv = CodexHarness(_cfg(tmp_path)).build(kind, "p", tmp_path, tmp_path, None, None, 60, None)
     assert inv.argv[inv.argv.index("-s") + 1] == "read-only"
@@ -75,12 +75,51 @@ def test_codex_read_steps_use_the_read_only_sandbox(tmp_path, kind):
     assert "--ignore-user-config" not in inv.argv
 
 
-@pytest.mark.parametrize("kind", ["constitution", "specify", "clarify", "plan", "tasks", "revise",
-                                  "reconcile", "fix", "converge", "brainstorm", "draft"])
+@pytest.mark.parametrize("kind", ["constitution", "specify", "clarify", "plan", "tasks", "review",
+                                  "revise", "reconcile", "fix", "drift", "converge", "brainstorm", "draft"])
 def test_codex_writing_and_design_steps_use_workspace_write(tmp_path, kind):
     inv = CodexHarness(_cfg(tmp_path)).build(kind, "p", tmp_path, tmp_path, None, None, 60, None)
     assert inv.argv[inv.argv.index("-s") + 1] == "workspace-write"
     assert "--dangerously-bypass-approvals-and-sandbox" not in inv.argv
+
+
+@pytest.mark.parametrize(("kind", "report"), [
+    ("review", "consolidated_review_report.md"),
+    ("drift", "DRIFT_REPORT.md"),
+])
+def test_codex_report_steps_write_under_workspace_write(tmp_path, monkeypatch, kind, report):
+    fake = tmp_path / "fake-codex"
+    fake.write_text(r'''
+import json
+import pathlib
+import re
+import sys
+
+assert sys.argv[1] == "exec"
+sandbox = sys.argv[sys.argv.index("-s") + 1]
+prompt = sys.stdin.read()
+match = re.search(r"EGM artifact directory: (.+)", prompt)
+if sandbox != "workspace-write" or match is None:
+    print(json.dumps({"type": "item.completed", "item": {
+        "type": "error", "message": "the report directory is not writable"}}))
+    raise SystemExit(2)
+artifact = pathlib.Path(match.group(1).strip())
+name = "DRIFT_REPORT.md" if "egm-drift-report" in prompt else "consolidated_review_report.md"
+(artifact / name).write_text("# Report\n\nNo findings.\n", encoding="utf-8")
+print(json.dumps({"type": "item.completed", "item": {"type": "agent_message", "text": "ok"}}))
+print(json.dumps({"type": "turn.completed", "usage": {"output_tokens": 1}}))
+''', encoding="utf-8")
+    fake.chmod(0o755)
+    monkeypatch.setattr(CodexHarness, "prefix", lambda self: [sys.executable, str(fake)])
+    cfg = _cfg(tmp_path, allowed_shell=frozenset({kind}))
+    artifact = cfg.runs_dir / "report-run" / "artifacts" / kind
+    skill = "egm-drift-report" if kind == "drift" else "egm-review"
+    res = R.run_step(cfg, CodexHarness(cfg), kind,
+                     f"Run {skill}.\n\nEGM artifact directory: {artifact}", tmp_path, "report-run", None,
+                     kind=kind, stream=False, progress=False)
+    assert res.ok, res.error
+    assert (artifact / report).is_file()
+    assert "-s workspace-write" in Path(res.log).read_text(encoding="utf-8")
 
 
 @pytest.mark.parametrize("kind", ["review", "audit", "plan"])
@@ -130,7 +169,7 @@ def test_codex_non_implement_steps_need_an_exact_shell_grant(tmp_path, kind):
     assert res.ok and "-s" in res.log
 
 
-def test_codex_fallback_can_run_a_read_step(tmp_path, monkeypatch):
+def test_codex_fallback_can_run_a_report_step(tmp_path, monkeypatch):
     monkeypatch.setattr(S, "_fallback_for", lambda cfg, name: NS(name="codex"))
     cfg = _cfg(tmp_path, allowed_shell=frozenset({"review"}))
     feature = tmp_path / "specs" / "001-one"

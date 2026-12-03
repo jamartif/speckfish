@@ -135,7 +135,7 @@ spec ↔ plan ↔ tasks gaps before you pay for a goldfish review.
 |---|---|---|
 | **Claude Code** | ✅ Verified end-to-end | `specify` → `plan` → `egm-review` (7 subagents via `Agent`) → `egm-drift-report`; verdict through `--json-schema`; ~$0.85-1.04 per review |
 | **GitHub Copilot CLI** | ✅ Verified for `implement` · ❌ rejected for other steps | Historical full review: **10 subagents**, 0 blockers with the `speckit` profile, 8 majors; 4.9 AI credits. The current policy allows Copilot only for `implement`, because its CLI cannot be scoped per step |
-| **Codex CLI** | ✅ Step-specific sandbox profiles | Read-only steps (`analyze`, `audit`, `review`, `drift`, `split`) use `-s read-only`; design and other writing steps use `-s workspace-write`; `implement` keeps the sandbox bypass behind the existing `unsafe` consent. Every non-`implement` step still needs an exact `--allow-shell` grant because Codex runs commands inside its sandbox. |
+| **Codex CLI** | ✅ Step-specific sandbox profiles | Read-only steps (`analyze`, `audit`, `split`) use `-s read-only`; `review`, `drift`, design and other writing steps use `-s workspace-write` because they write reports or project files; `implement` keeps the sandbox bypass behind the existing `unsafe` consent. Every non-`implement` step still needs an exact `--allow-shell` grant because Codex runs commands inside its sandbox. |
 
 `speckfish` counts the subagents launched by each run (Claude: `subagent_stats.spawned`;
 Copilot: `subagent.started` events) and stores it in the step result. That is the evidence that
@@ -947,7 +947,7 @@ wire_api = "responses"
 export NAN_API_KEY=...          # read by the agent CLI, never by speckfish
 speckfish doctor --harness codex
 speckfish plan --harness codex --allow-shell plan                 # workspace-write sandbox
-speckfish review --harness codex --allow-shell review             # read-only sandbox
+speckfish review --harness codex --allow-shell review             # workspace-write for its report
 speckfish implement "a tiny JSON task CLI" --harness codex --yes --unsafe
 ```
 
@@ -975,7 +975,7 @@ decide who runs the steps. The executor is picked independently, from `--harness
 or your saved choice in `~/.speckfish/harness.json`, and defaults to `auto` = the first agent CLI found
 installed, in this order: **claude → copilot → codex**. A `harness` in `.speckfish/config.json` is ignored:
 a repository cannot choose which agent runs on your machine. Copilot comes after Claude but is only
-accepted by `implement`; `review`, `drift`, `split` and other read-only steps reject it with exit 3, so
+accepted by `implement`; `review`, `drift`, `split` and other non-implement steps reject it with exit 3, so
 choose Claude or Codex explicitly for those steps when Copilot is the only installed CLI.
 
 | Question | How it is decided |
