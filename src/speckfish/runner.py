@@ -763,8 +763,10 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
     res.premium_requests = parsed.get("premium_requests")
     res.model = parsed.get("model") or (cfg.model or None)
     res.denials = parsed.get("denials") or []
-    res.raw_tail = parsed.get("text_tail") or parsed.get("result_text") or parsed.get("raw_tail") or ""
-    said = str(parsed.get("text_tail") or parsed.get("result_text") or "").strip()
+    full_text = parsed.get("full_text") or parsed.get("text_tail") or parsed.get("result_text") \
+        or parsed.get("raw_tail") or ""
+    res.raw_tail = full_text
+    said = str(full_text).strip()
     if not said.startswith("{"):                       # a transcript tail of raw events is not a message
         res.agent_message = said[-2000:]
     if kind == "implement":

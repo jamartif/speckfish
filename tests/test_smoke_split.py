@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -38,6 +39,54 @@ def test_extract_features_from_structured_and_from_raw_text():
 
     empty = StepResult(step="split", ok=True, exit_code=0, duration_s=1.0, raw_tail="no json here")
     assert extract_features(empty) == []
+
+
+def test_truncated_split_inventory_does_not_invent_the_prompt_example(tmp_path, monkeypatch):
+    from speckfish import steps as S
+    from speckfish.runner import StepResult
+
+    cfg = Config(root=tmp_path)
+    placeholder = json.dumps({"features": [{
+        "title": "short name",
+        "description": "self-contained description of the feature",
+        "why": "one line on why it is separate",
+    }]})
+    truncated = (placeholder + "\nThe real answer follows:\n"
+                 '{"features": [{"title": "Alpha", "description": "unterminated')
+
+    def fake_run_step(*_args, **_kwargs):
+        return StepResult(step="specify-split", ok=True, exit_code=0, duration_s=1.0,
+                          raw_tail=truncated)
+
+    monkeypatch.setattr(S, "run_step", fake_run_step)
+    out = S.do_specify_split(cfg, "a brief", harness=SimpleNamespace(name="codex"), stream=False)
+    assert out["features"] == [] and out["specs"] == []
+    assert "incomplete or invalid" in out["error"]
+    assert not (tmp_path / "specs" / "001-short-name").exists()
+
+
+def test_mixed_split_inventory_rejects_the_whole_cut(tmp_path, monkeypatch):
+    from speckfish import steps as S
+    from speckfish.runner import StepResult
+
+    cfg = Config(root=tmp_path)
+    payload = {"features": [
+        {"title": "Real feature", "description": "A complete feature description."},
+        {"title": "short name", "description": "self-contained description of the feature"},
+    ]}
+
+    def fake_run_step(*_args, **_kwargs):
+        return StepResult(step="specify-split", ok=True, exit_code=0, duration_s=1.0,
+                          structured=payload)
+
+    specified = []
+    monkeypatch.setattr(S, "run_step", fake_run_step)
+    monkeypatch.setattr(S, "_specify_each", lambda *_args, **_kwargs: specified.append(True) or {})
+    out = S.do_specify_split(cfg, "a brief", harness=SimpleNamespace(name="codex"), stream=False)
+    assert out["features"] == [] and out["specs"] == []
+    assert "invalid or placeholder" in out["error"]
+    assert specified == []
+    assert not (tmp_path / "specs" / "features.json").exists()
 
 
 def test_split_creates_one_spec_per_feature(tmp_path, monkeypatch):

@@ -224,6 +224,7 @@ class ClaudeHarness(Harness):
             "is_error": data.get("is_error"),
             "subtype": data.get("subtype"),
             "result_text": (data.get("result") or "")[:3000],
+            "full_text": data.get("result") or "",
             "subagents": int((data.get("subagent_stats") or {}).get("spawned") or 0),
             "premium_requests": None,
             "model": _dominant_model(data.get("modelUsage") or {}),
@@ -367,6 +368,7 @@ class CopilotHarness(Harness):
             "model": _dominant_model(models),
             "session_ms": session_ms,
             "text_tail": text[-3000:] or (stderr or "")[-1500:],
+            "full_text": text,
             "exit_code": exit_code,
         }
 
@@ -493,7 +495,8 @@ class CodexHarness(Harness):
                         error = str(item["message"])
                 elif etype == "turn.completed":
                     tokens = int((event.get("usage") or {}).get("output_tokens") or 0)
-        return {"text_tail": text[-3000:] or (stdout or "")[-1500:], "exit_code": exit_code,
+        return {"text_tail": text[-3000:] or (stdout or "")[-1500:], "full_text": text,
+                "exit_code": exit_code,
                 "tokens": tokens, "error": error}
 
 

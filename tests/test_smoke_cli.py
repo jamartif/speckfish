@@ -1,6 +1,7 @@
 """Smoke tests: no network, no agent CLI is executed."""
 from __future__ import annotations
 
+import json
 from pathlib import Path
 
 import pytest
@@ -282,6 +283,24 @@ def test_copilot_reports_dominant_model():
     assert out["model"] == "gpt-6-luna"
     assert out["credits"] == 0.63
     assert out["subagents"] == 1
+
+
+def test_claude_keeps_the_full_result_separate_from_its_display_tail():
+    cfg = Config(root=Path("."))
+    result = "complete result " * 400
+    out = ClaudeHarness(cfg).parse_output(json.dumps({"result": result}), "", 0)
+    assert out["full_text"] == result
+    assert out["result_text"] == result[:3000]
+
+
+def test_copilot_keeps_the_full_result_separate_from_its_display_tail():
+    cfg = Config(root=Path("."))
+    result = "complete result " * 400
+    line = json.dumps({"type": "assistant.message",
+                       "data": {"messageId": "m1", "content": result}})
+    out = CopilotHarness(cfg).parse_output(line, "", 0)
+    assert out["full_text"] == result
+    assert out["text_tail"] == result[-3000:]
 
 
 def test_model_flag_reaches_every_harness(tmp_path):
