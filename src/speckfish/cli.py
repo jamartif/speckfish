@@ -456,7 +456,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--no-progress", action="store_true",
                         help="do not print the live progress line while an agent works")
     common.add_argument("--dry-run", action="store_true", help="print the command without running it")
-    p = argparse.ArgumentParser(prog="speckfish", parents=[common],
+    p = argparse.ArgumentParser(prog="speckfish", parents=[common], allow_abbrev=False,
                                 description="Headless orchestrator for Spec Kit + EGM over agent CLIs.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -572,7 +572,7 @@ def build_parser() -> argparse.ArgumentParser:
             selection.add_argument("--feature", default=None,
                                    help="feature to implement: number (002), name or path "
                                         "(default: the active one)")
-            selection.add_argument("--all", "--all-features", dest="all", action="store_true",
+            selection.add_argument("--all", "--all-features", dest="all_features", action="store_true",
                                    help="implement every feature in order, skipping completed features "
                                         "and features without tasks")
             selection.add_argument("--only", default=None,
@@ -969,7 +969,7 @@ def cmd_implement(run: Run) -> int:
         run.emit({"error": msg, "writes": spec["writes"]}, f"refusing: {msg}")
         return EXIT_ENV
     skipped: list[dict] = []
-    if getattr(args, "all", False):
+    if getattr(args, "all_features", False):
         specs_dir = cfg.root / "specs"
         candidates = sorted(p for p in specs_dir.iterdir() if p.is_dir()) if specs_dir.is_dir() else []
         feats = []
