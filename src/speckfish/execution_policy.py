@@ -67,6 +67,12 @@ def shell_allowed(cfg: Config, kind: str) -> bool:
     return kind in getattr(cfg, "allowed_shell", frozenset())
 
 
+def _ask(prompt: str) -> str:
+    """Show a prompt on stderr before blocking on stdin, so redraws cannot hide it until Enter."""
+    print(prompt, end="", file=sys.stderr, flush=True)
+    return input()
+
+
 def require_shell(cfg: Config, kind: str, harness_name: str | None = None) -> bool:
     """Return True when this step may use a shell; prompt interactively, otherwise fail closed."""
     needed = requires_shell_access(kind, harness_name)
@@ -80,7 +86,7 @@ def require_shell(cfg: Config, kind: str, harness_name: str | None = None) -> bo
             print(f"`{kind}` needs a shell for its Spec Kit scripts. It will run with the shell outside "
                   "its sandbox; this is not a sandboxed execution.", file=sys.stderr)
         try:
-            answer = input(f"Allow shell for `{kind}` for this run? [y/N] ").strip().lower()
+            answer = _ask(f"Allow shell for `{kind}` for this run? [y/N] ").strip().lower()
         except EOFError:
             answer = ""
         if answer in ("y", "yes", "s", "si", "sí"):
@@ -101,7 +107,7 @@ def require_command_shell(cfg: Config, kinds: tuple[str, ...] = FULL_CHAIN,
                   if harness_name == "codex" else "It runs outside a sandbox.")
         print(f"This command needs shell access for: {requested}. {detail}", file=sys.stderr)
         try:
-            answer = input(f"Allow these step kinds for this run (`--allow-shell {requested}`)? [y/N] ")
+            answer = _ask(f"Allow these step kinds for this run (`--allow-shell {requested}`)? [y/N] ")
         except EOFError:
             answer = ""
         if answer.strip().lower() in ("y", "yes", "s", "si", "sí"):

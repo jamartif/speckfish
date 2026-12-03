@@ -79,8 +79,20 @@ def test_yes_accepts_one_run_without_persisting_consent(tmp_path, monkeypatch, c
 
 
 class _TTYErr(io.StringIO):
+    def __init__(self):
+        super().__init__()
+        self.events: list[tuple[str, str]] = []
+
     def isatty(self):
         return True
+
+    def write(self, text):
+        self.events.append(("write", text))
+        return super().write(text)
+
+    def flush(self):
+        self.events.append(("flush", ""))
+        super().flush()
 
 
 def test_accepting_a_new_list_in_a_terminal_updates_the_hash(tmp_path, monkeypatch):
@@ -93,6 +105,23 @@ def test_accepting_a_new_list_in_a_terminal_updates_the_hash(tmp_path, monkeypat
     assert accepted
     monkeypatch.setattr("builtins.input", lambda prompt="": (_ for _ in ()).throw(AssertionError("asked")))
     assert C.main(["--root", str(tmp_path), "--json", "verify"]) == C.EXIT_OK
+
+
+def test_verify_prompt_is_flushed_to_stderr_before_input(tmp_path, monkeypatch):
+    _feature(tmp_path, f"- [x] T001 First check: `{PASS}`\n")
+    err = _TTYErr()
+    monkeypatch.setattr(sys, "stdin", NS(isatty=lambda: True))
+    monkeypatch.setattr(sys, "stderr", err)
+
+    def answer():
+        err.events.append(("input", ""))
+        return "y"
+
+    monkeypatch.setattr("builtins.input", answer)
+    assert C.main(["--root", str(tmp_path), "--json", "verify"]) == C.EXIT_OK
+    input_at = next(i for i, (event, _text) in enumerate(err.events) if event == "input")
+    assert err.events[input_at - 1][0] == "flush"
+    assert any("Run them? [y/N]" in text for _event, text in err.events[:input_at])
 
 
 def test_an_agent_cannot_change_a_check_outside_the_current_chunk(tmp_path, monkeypatch):
