@@ -12,6 +12,11 @@ Every release is published with the wheel, the source distribution and `SHA256SU
   ascending order, skips features whose tasks are all completed, warns about missing or empty
   `tasks.md`, and stops at the first failure or blocking decision. The console accepts `/implement --all`,
   and the existing verification, chunk-review, budget and confirmation options apply unchanged.
+- **Spec Kit's editor context follows the run.** When `specs/<feature>/.spec-context.json` already exists,
+  speckfish writes only Spec Kit Companion's `currentStep` and `status` enums and appends schema-valid
+  `history` entries with `step`, `substep`, `kind`, `by` and `at`. Extra actions such as review, revise,
+  drift and checklist stay as substeps of the valid current step. Unknown fields are preserved, writes are
+  atomic, the file is never created by speckfish, and invalid JSON is ignored without failing the step.
 
 ## v0.5.2 — 2026-12-03
 

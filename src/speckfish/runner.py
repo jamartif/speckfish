@@ -16,7 +16,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from . import decisions, execution_policy, ledger, proctree
+from . import decisions, execution_policy, ledger, proctree, spec_context
 from .config import Config, agent_env, env_number, is_windows, norm
 from .harnesses import (
     CopilotPolicyError,
@@ -558,6 +558,14 @@ def postprocess(res: StepResult, step: str, artifact_dir: Path, root: Path | Non
                                git_before=git_before))
 
 
+def _syncs_spec_context(step: str, kind: str) -> bool:
+    """Internal agent calls are part of one public step; only that step updates Spec Kit's context."""
+    if kind not in {"specify", "clarify", "plan", "tasks", "analyze", "checklist", "review",
+                    "revise", "implement", "drift", "converge"}:
+        return False
+    return not step.startswith(("chunk-review-", "specify-split"))
+
+
 def record_state(cfg: Config, run_dir: Path, run_id: str, res: StepResult,
                  step: str, harness: Harness, started_at: str) -> None:
     state_path = run_dir / "state.json"
@@ -816,6 +824,9 @@ def run_step(cfg: Config, harness: Harness, step: str, prompt: str, cwd: Path,
         res.error = ("the agent edited the decision queue (" + ", ".join(Path(t).parent.name + "/" + Path(t).name
                                                                         for t in touched)
                      + "); it was put back. Only `speckfish decide` closes an entry")
+    if _syncs_spec_context(step, kind):
+        with contextlib.suppress(Exception):     # editor metadata must never fail a step that already ran
+            spec_context.sync_spec_context(Path(cwd), step, kind, res, harness)
     # keyed by label: a batch runs `plan` once per feature and each needs its own entry
     record_state(cfg, run_dir, run_id, res, label, harness, started_at)
     with contextlib.suppress(Exception):          # metadata must never fail a step that already ran
@@ -910,5 +921,8 @@ def run_interactive(cfg: Config, harness: Harness, step: str, prompt: str, cwd: 
         res.error = ("the agent edited the decision queue (" + ", ".join(
             Path(t).parent.name + "/" + Path(t).name for t in touched)
             + "); it was put back. Only `speckfish decide` closes an entry")
+    if _syncs_spec_context(step, kind):
+        with contextlib.suppress(Exception):     # editor metadata must never fail a step that already ran
+            spec_context.sync_spec_context(Path(cwd), step, kind, res, harness)
     record_state(cfg, run_dir, run_id, res, step, harness, started_at)
     return res
