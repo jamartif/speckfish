@@ -5,6 +5,8 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+## v0.5.1 — 2026-12-03
+
 - **Codex gets a sandbox profile per step instead of being limited to `implement`.** Read-only steps
   (`analyze`, `audit` and `split`) run `codex exec -s read-only`; `review`, `drift`, design and other
   writing steps (`constitution`, `specify`, `clarify`, `plan`, `tasks`, `revise`, and their siblings) run
