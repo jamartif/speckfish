@@ -5,6 +5,8 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+## v0.5.2 — 2026-12-03
+
 - **Large agent JSON is parsed from the full message, not the display tail.** Codex no longer loses the
   start of a `specify --split` inventory over 3,000 characters. Claude and Copilot expose the complete
   message too, while their existing bounded text remains only for display and summaries.
