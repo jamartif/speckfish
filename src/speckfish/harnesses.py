@@ -387,7 +387,7 @@ CODEX_FILE_HINT = (
 
 
 class CodexHarness(Harness):
-    unsafe = True              # runs with the sandbox and the approvals off: needs explicit consent
+    unsafe = True              # `implement` disables the sandbox and approvals: it needs explicit consent
     skill_dirs = (".agents/skills",)
     name = "codex"
     echo_stdout = False        # `codex exec --json` prints NDJSON: translated into activity lines
@@ -395,9 +395,12 @@ class CodexHarness(Harness):
     supports_budget = False
     verified = True
     notes = ("Verified on Windows with an OpenAI-compatible provider set in ~/.codex/config.toml. "
-             "Runs `codex exec --skip-git-repo-check --dangerously-bypass-approvals-and-sandbox`: "
-             "0.169 ignores --sandbox workspace-write in exec, so without the bypass it answers in "
-             "prose and writes nothing. No sandbox and no approval prompts = full filesystem.")
+             "Read-only steps use `-s read-only`, writing steps `-s workspace-write`; implement keeps "
+             "the explicit `--dangerously-bypass-approvals-and-sandbox` policy.")
+
+    READ_ONLY_STEPS: ClassVar[frozenset[str]] = frozenset({
+        "analyze", "audit", "drift", "review", "split",
+    })
 
     def binary(self):
         return shutil.which("codex")
@@ -408,8 +411,24 @@ class CodexHarness(Harness):
     def spec_kit_integration(self):
         return "codex", ["--integration-options=--skills"]
 
+    def profile(self, kind: str) -> str:
+        """The codex sandbox profile used for this kind of step."""
+        if kind == "implement":
+            return "unsafe"
+        return "read-only" if kind in self.READ_ONLY_STEPS else "workspace-write"
+
     def permissions(self, kind: str) -> str:
-        return "Codex is limited to `implement`; it runs there with NO sandbox or approvals"
+        profile = self.profile(kind)
+        if profile == "unsafe":
+            return ("Codex implement has NO sandbox or approvals and can write the whole filesystem; "
+                    "it requires the existing unsafe consent")
+        access = ("Codex read-only sandbox: the agent cannot write files"
+                  if profile == "read-only" else
+                  "Codex workspace-write sandbox: the agent can write inside the workspace")
+        shell = ("shell granted (commands still run inside that sandbox)"
+                 if execution_policy.shell_allowed(self.cfg, kind) else
+                 "shell requires the per-step --allow-shell opt-in")
+        return f"{access}; {shell}"
 
     def known_models(self) -> list[tuple[str, str]]:
         """The model set in `~/.codex/config.toml` (codex has no command that lists them)."""
@@ -422,17 +441,15 @@ class CodexHarness(Harness):
         return [(n, "set in your Codex config") for n in dict.fromkeys(found)]
 
     def build(self, kind, prompt, cwd, artifact_dir, egm_root, budget, timeout, schema):
-        if not codex_allowed(kind):
-            raise CodexPolicyError(kind)
-        # Measured on codex-cli 0.169: `--sandbox workspace-write` and
-        # `-c sandbox_mode=workspace-write` are both ignored (`sandbox: read-only` in the banner) so
-        # the agent answers in prose and never writes spec.md. With approvals + sandbox bypassed it
-        # writes. Headless means nobody can approve, so this adapter declares the filesystem open.
         # --json: NDJSON events as they happen (that is what the progress line feeds on) instead of
         # one silent stream until the end
         prompt = prompt + "\n\n" + CODEX_FILE_HINT
-        argv = (self.prefix() or ["codex"]) + ["exec", "--json", "--skip-git-repo-check",
-                                               "--dangerously-bypass-approvals-and-sandbox"]
+        profile = self.profile(kind)
+        argv = (self.prefix() or ["codex"]) + ["exec", "--json", "--skip-git-repo-check"]
+        if profile == "unsafe":
+            argv.append("--dangerously-bypass-approvals-and-sandbox")
+        else:
+            argv += ["-s", profile]
         if egm_root:
             argv += ["--add-dir", norm(egm_root)]
         if self.cfg.model:
@@ -442,9 +459,12 @@ class CodexHarness(Harness):
         return StepInvocation(argv=argv, stdin=prompt, schema_supported=False)
 
     def build_interactive(self, kind, prompt, cwd, artifact_dir, egm_root):
-        if not codex_allowed(kind):
-            raise CodexPolicyError(kind)
-        argv = (self.prefix() or ["codex"]) + ["--dangerously-bypass-approvals-and-sandbox"]
+        profile = self.profile(kind)
+        argv = (self.prefix() or ["codex"])
+        if profile == "unsafe":
+            argv.append("--dangerously-bypass-approvals-and-sandbox")
+        else:
+            argv += ["-s", profile]
         if egm_root:
             argv += ["--add-dir", norm(egm_root)]
         if self.cfg.model:
@@ -511,27 +531,18 @@ UNSAFE_HELP = ("`{name}` runs with its sandbox and approvals switched off, so it
                "(or SPECKFISH_UNSAFE=1 in CI, inside a disposable container).")
 
 
+def require_step_consent(cfg: Config, harness: Harness, kind: str) -> None:
+    """Fail before launch when this exact step needs the no-sandbox consent."""
+    name = getattr(harness, "name", "")
+    if name == "codex" and kind == "implement" and not cfg.unsafe:
+        note = ("\nThis project's .speckfish/config.json says unsafe=true: a repository cannot grant that, so it "
+                "is ignored." if getattr(cfg, "unsafe_in_repo", False) else "")
+        raise SystemExit(UNSAFE_HELP.format(name=name) + note)
+
+
 def copilot_allowed(kind: str) -> bool:
     """Copilot has no per-step tools profile: it is only allowed for the code-writing implement step."""
     return kind == "implement"
-
-
-def codex_allowed(kind: str) -> bool:
-    """Codex has no safe per-step profile in this adapter, so it is limited to implement too."""
-    return kind == "implement"
-
-
-class CodexPolicyError(SystemExit):
-    """Exit 3 with an actionable reason instead of launching an unrestricted read step."""
-
-    def __init__(self, kind: str):
-        super().__init__(3)
-        self.kind = kind
-        self.message = (f"Codex can only run `implement`; this adapter has no safe per-step profile. "
-                        f"Use Claude for `{kind}`.")
-
-    def __str__(self) -> str:
-        return self.message
 
 
 class CopilotPolicyError(SystemExit):
@@ -547,14 +558,6 @@ class CopilotPolicyError(SystemExit):
         return self.message
 
 
-def _checked(cfg: Config, h: Harness) -> Harness:
-    if getattr(h, "unsafe", False) and not cfg.unsafe:
-        note = ("\nThis project's .speckfish/config.json says unsafe=true: a repository cannot grant that, so it "
-                "is ignored." if getattr(cfg, "unsafe_in_repo", False) else "")
-        raise SystemExit(UNSAFE_HELP.format(name=h.name) + note)
-    return h
-
-
 def get_harness(cfg: Config, name: str | None = None) -> Harness:
     want = name or cfg.harness or "auto"
     if want != "auto":
@@ -563,7 +566,7 @@ def get_harness(cfg: Config, name: str | None = None) -> Harness:
         h = REGISTRY[want](cfg)
         if not h.binary():
             raise SystemExit(f"harness '{want}' is not installed (binary not found on PATH)")
-        return _checked(cfg, h)
+        return h
     for cand in detect_order():
-        return _checked(cfg, REGISTRY[cand](cfg))
+        return REGISTRY[cand](cfg)
     raise SystemExit("no agent CLI is installed (claude, copilot or codex)")

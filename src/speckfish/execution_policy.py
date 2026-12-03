@@ -11,6 +11,8 @@ SHELL_STEPS = frozenset({
     "revise", "reconcile", "brainstorm", "draft",
 })
 FULL_CHAIN = ("specify", "plan", "tasks", "analyze", "revise")
+CODEX_CHAIN = tuple(dict.fromkeys((*FULL_CHAIN, "constitution", "split", "clarify", "checklist",
+                                   "review", "reconcile", "fix", "drift", "converge", "brainstorm", "draft")))
 
 
 class ShellPolicyError(SystemExit):
@@ -22,7 +24,7 @@ class ShellPolicyError(SystemExit):
         requested = ",".join(self.kinds)
         subject = f"`{self.kinds[0]}`" if len(self.kinds) == 1 else "This command"
         self.message = (
-            f"{subject} needs a shell for its Spec Kit scripts, but shell access is opt-in. "
+            f"{subject} needs shell access for this step, but it is opt-in. "
             f"Run with `--allow-shell {requested}` for this execution, or "
             f"`speckfish config allow_shell={requested}` "
             "to save the exact step kind in ~/.speckfish/shell.json. A repository cannot enable it."
@@ -34,6 +36,23 @@ class ShellPolicyError(SystemExit):
 
 def requires_shell(kind: str) -> bool:
     return kind in SHELL_STEPS
+
+
+def requires_shell_access(kind: str, harness_name: str | None = None) -> bool:
+    """Whether this harness and kind need an explicit shell grant.
+
+    Spec Kit's script steps need a shell for every harness. Codex also runs its own commands through
+    the selected OS sandbox on every non-implement step, so those steps remain opt-in even when the
+    step's output is otherwise read-only.
+    """
+    if kind == "implement":
+        return False
+    return harness_name == "codex" or requires_shell(kind)
+
+
+def command_shell_kinds(harness_name: str | None = None) -> tuple[str, ...]:
+    """All kinds a command may need, so go/next ask once instead of one step at a time."""
+    return CODEX_CHAIN if harness_name == "codex" else FULL_CHAIN
 
 
 def permission_source(cfg: Config) -> str:
@@ -48,13 +67,18 @@ def shell_allowed(cfg: Config, kind: str) -> bool:
     return kind in getattr(cfg, "allowed_shell", frozenset())
 
 
-def require_shell(cfg: Config, kind: str) -> bool:
+def require_shell(cfg: Config, kind: str, harness_name: str | None = None) -> bool:
     """Return True when this step may use a shell; prompt interactively, otherwise fail closed."""
-    if not requires_shell(kind) or shell_allowed(cfg, kind):
-        return requires_shell(kind)
+    needed = requires_shell_access(kind, harness_name)
+    if not needed or shell_allowed(cfg, kind):
+        return needed
     if sys.stdin.isatty() and sys.stderr.isatty():
-        print(f"`{kind}` needs a shell for its Spec Kit scripts. It will run with the shell outside "
-              "its sandbox; this is not a sandboxed execution.", file=sys.stderr)
+        if harness_name == "codex":
+            print(f"`{kind}` needs shell access for Codex. Codex runs commands inside its selected "
+                  "sandbox, but shell commands are opt-in even there.", file=sys.stderr)
+        else:
+            print(f"`{kind}` needs a shell for its Spec Kit scripts. It will run with the shell outside "
+                  "its sandbox; this is not a sandboxed execution.", file=sys.stderr)
         try:
             answer = input(f"Allow shell for `{kind}` for this run? [y/N] ").strip().lower()
         except EOFError:
@@ -65,15 +89,17 @@ def require_shell(cfg: Config, kind: str) -> bool:
     raise ShellPolicyError(kind)
 
 
-def require_command_shell(cfg: Config, kinds: tuple[str, ...] = FULL_CHAIN) -> None:
+def require_command_shell(cfg: Config, kinds: tuple[str, ...] = FULL_CHAIN,
+                          harness_name: str | None = None) -> None:
     """Preflight the whole chain once, so go/next do not discover each missing kind one by one."""
     missing = [kind for kind in kinds if not shell_allowed(cfg, kind)]
     if not missing:
         return
     requested = ",".join(missing)
     if sys.stdin.isatty() and sys.stderr.isatty():
-        print(f"This command needs shell access for: {requested}. It runs outside a sandbox.",
-              file=sys.stderr)
+        detail = ("Codex runs these commands inside its selected sandbox, but shell access is opt-in."
+                  if harness_name == "codex" else "It runs outside a sandbox.")
+        print(f"This command needs shell access for: {requested}. {detail}", file=sys.stderr)
         try:
             answer = input(f"Allow these step kinds for this run (`--allow-shell {requested}`)? [y/N] ")
         except EOFError:
@@ -84,6 +110,9 @@ def require_command_shell(cfg: Config, kinds: tuple[str, ...] = FULL_CHAIN) -> N
     raise ShellPolicyError(missing)
 
 
-def shell_grant_line(kind: str) -> str:
+def shell_grant_line(kind: str, harness_name: str | None = None) -> str:
+    if harness_name == "codex":
+        return (f"shell enabled for `{kind}` (Codex commands still run inside its OS sandbox). "
+                "Only the project and the current run artifacts are intended to be used.")
     return (f"shell enabled for `{kind}` (Spec Kit scripts; no sandbox). "
             "Only the project and the current run artifacts are intended to be used.")

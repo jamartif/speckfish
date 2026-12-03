@@ -21,9 +21,9 @@ limit what an injected instruction can do.
 
 | Risk | Defence | Where |
 |---|---|---|
-| A non-implement step runs commands | The Claude adapter **denies** `Bash` and `PowerShell` with `--disallowedTools` for `review`, `drift` and every Spec Kit step unless the person granted that exact kind. A grant is `--allow-shell kind[,kind]` for one run or `config allow_shell=...` in `~/.speckfish/shell.json`; without it the step fails with exit 3 before launching. A repository value is ignored | `execution_policy.py`, `harnesses.py`, `runner.py` |
+| A non-implement step runs commands | The Claude adapter **denies** `Bash` and `PowerShell` with `--disallowedTools` for `review`, `drift` and every Spec Kit step unless the person granted that exact kind. Codex always needs that grant outside `implement`, even though its commands remain inside the `read-only` or `workspace-write` OS sandbox. A grant is `--allow-shell kind[,kind]` for one run or `config allow_shell=...` in `~/.speckfish/shell.json`; without it the step fails with exit 3 before launching. A repository value is ignored | `execution_policy.py`, `harnesses.py`, `runner.py` |
 | A cloned repository chooses the agent, fallback or permissions | `harness`, `fallback` and `permissions` in `.speckfish/config.json` are ignored with a visible note. They are chosen with `--harness`/`--fallback`/`--permissions` for one run, or saved per project under `~/.speckfish`; `Config.save()` never writes them into the repository | `config.py`, `cli.py`, `shell.py` |
-| An agent with no sandbox | `codex` runs with sandbox and approvals off; it is **refused** until you accept it: `config unsafe=true` (kept per project in `~/.speckfish/unsafe.json`, never in the repository: an `unsafe` in `.speckfish/config.json` is ignored), `--unsafe` for one run, or `SPECKFISH_UNSAFE=1` | `harnesses.get_harness` |
+| An agent with no sandbox | Only Codex `implement` runs with the sandbox and approvals off; it is **refused** until you accept it: `config unsafe=true` (kept per project in `~/.speckfish/unsafe.json`, never in the repository: an `unsafe` in `.speckfish/config.json` is ignored), `--unsafe` for one run, or `SPECKFISH_UNSAFE=1`. Read-only and design steps keep `-s read-only`/`-s workspace-write` | `runner.run_step`, `runner.run_interactive`, `harnesses.CodexHarness` |
 | A repository ships its own EGM plugin (`vendor/egm`, or `egm_root` in `.speckfish/config.json`) | EGM is loaded as a plugin with the agent's permissions, so it must be **trusted**: its content hash has to be in `~/.speckfish/trusted.json`. `init` records the pinned checkout it verified; `speckfish trust` records one you read. Any changed byte revokes it | `trust.py` |
 | EGM upstream changes under you | `init` checks out a pinned tag and **verifies its commit**; a moved tag is refused. `init --egm-ref` changes it on purpose | `steps.install_egm` |
 | Secrets in the environment reach the agent | Opt-in allowlist (`config env_allowlist=NAME,PREFIX_*` or `SPECKFISH_ENV_ALLOWLIST`): the agent then gets only the basics, its own provider's variables and what you list | `config.agent_env` |
@@ -42,12 +42,13 @@ limit what an injected instruction can do.
 
 - **`--allow-shell` is not a sandbox.** `implement` has the shell it needs to build and test code. Other
   Spec Kit steps require the exact-kind opt-in described above; once granted, the scripts run as your user
-  with your filesystem and network, outside an isolation layer. A native/container sandbox for those
-  scripts is future work, not something this flag pretends to provide.
+  with your filesystem and network, outside an isolation layer. Codex is the exception: its commands still
+  run inside `-s read-only` or `-s workspace-write`. A native/container sandbox for Claude's scripts is future
+  work, not something this flag pretends to provide.
 - **Copilot is limited to `implement`.** Its CLI always runs with `--allow-all-tools --allow-all-paths`,
   so `review`, `drift`, `split` and other non-implement steps reject it with exit 3; a fallback to Copilot in
-  one of those steps is rejected too. Codex is limited to `implement` as well; use Claude for Spec Kit and
-  read-only steps, and it is rejected as a fallback on those steps.
+  one of those steps is rejected too. Codex can run those steps, but each non-`implement` kind needs an exact
+  shell grant and stays inside its read-only or workspace-write OS sandbox.
 - **The allow-list is not a restriction.** Verified with the real Claude CLI: `--allowedTools` only
   pre-approves; what actually removes a tool is a deny rule. Do not rely on narrowing `Bash(...)` patterns.
 - It does not inspect what the agent writes. Review the diff of `implement` like any other change.
@@ -58,7 +59,7 @@ limit what an injected instruction can do.
 2. Do not give the job a `GITHUB_TOKEN` with write access, deploy keys or cloud credentials. If an agent step
    needs the token, scope it to that job.
 3. Set `SPECKFISH_ENV_ALLOWLIST` so the agent inherits only what it needs, and `SPECKFISH_UNSAFE=1` only if
-   you really use Codex.
+   you really use Codex `implement`.
 4. `speckfish trust` in the job *after* you have pinned or reviewed the EGM you want, or let `speckfish init`
    install the pinned one. `SPECKFISH_TRUST_ALL=1` switches the check off and is meant for that same disposable
    container.
