@@ -135,7 +135,7 @@ spec ↔ plan ↔ tasks gaps before you pay for a goldfish review.
 |---|---|---|
 | **Claude Code** | ✅ Verified end-to-end | `specify` → `plan` → `egm-review` (7 subagents via `Agent`) → `egm-drift-report`; verdict through `--json-schema`; ~$0.85-1.04 per review |
 | **GitHub Copilot CLI** | ✅ Verified for `implement` · ❌ rejected for other steps | Historical full review: **10 subagents**, 0 blockers with the `speckit` profile, 8 majors; 4.9 AI credits. The current policy allows Copilot only for `implement`, because its CLI cannot be scoped per step |
-| **Codex CLI** | ✅ Verified for `implement` · ❌ rejected for other steps | The adapter has no safe per-step profile: current policy permits Codex only for `implement`, after the existing `unsafe` consent. It is rejected in `review`, `drift`, `split`, Spec Kit steps and their fallbacks. |
+| **Codex CLI** | ✅ Step-specific sandbox profiles | Read-only steps (`analyze`, `audit`, `split`) use `-s read-only`; `review`, `drift`, design and other writing steps use `-s workspace-write` because they write reports or project files; `implement` keeps the sandbox bypass behind the existing `unsafe` consent. Every non-`implement` step still needs an exact `--allow-shell` grant because Codex runs commands inside its sandbox. |
 
 `speckfish` counts the subagents launched by each run (Claude: `subagent_stats.spawned`;
 Copilot: `subagent.started` events) and stores it in the step result. That is the evidence that
@@ -143,8 +143,9 @@ a review was a real Goldfish review and not a same-context review.
 
 **Harness vs provider — two different things.** The *harness* is the agent CLI that runs a step
 (`claude`, `copilot`, `codex`). The *provider* is where its model comes from. Running `codex` against
-`nan.builders` is still `--harness codex`: nan only decides which model answers. Under the current
-policy Codex is used only for `implement`; use Claude for Spec Kit and review steps.
+`nan.builders` is still `--harness codex`: nan only decides which model answers. Codex uses a read-only
+sandbox for reviews/analysis, `workspace-write` for design steps, and the explicitly accepted bypass only
+for `implement`.
 
 EGM documents its Copilot adapter as **experimental** (reviewer isolation unverified by Google).
 `speckfish` does not fix that: it records it.
@@ -486,7 +487,7 @@ Global flags accepted by every command (before or after the subcommand):
 | Flag | What it does |
 |---|---|
 | `--root <path>` | project root (default: cwd). `~` and `/c/…` are resolved on Windows |
-| `--harness claude\|copilot\|codex` | which agent CLI runs the steps (default: the first installed). Copilot and Codex are allowed only for `implement`; read-only steps reject them with exit 3 |
+| `--harness claude\|copilot\|codex` | which agent CLI runs the steps (default: the first installed). Copilot is limited to `implement`; Codex picks a sandbox profile per step and needs `--allow-shell` outside `implement` |
 | `--model <name>` | forwarded to the agent CLI; otherwise the CLI picks its own |
 | `--json` | machine-readable output on stdout |
 | `--fallback <agent>` | if a step stops for quota or credentials, retry it once with this agent |
@@ -762,8 +763,9 @@ speckfish review --all-features --skip-existing --harness claude
 ```
 
 It only switches on quota/auth failures (a broken spec would fail on both), once per feature, and the
-summary names every switch. A Copilot or Codex fallback is refused for `review`, `drift`, `split` and other
-non-implement steps with exit 3; use Claude for those steps.
+summary names every switch. A Copilot fallback is refused for `review`, `drift`, `split` and other
+non-implement steps with exit 3; use Claude or Codex for those steps. A Codex fallback also needs the exact
+kind granted with `--allow-shell` and stays in the read-only or workspace-write sandbox.
 
 `speckfish review` and `drift` also accept an explicit document/directory when you want just one:
 
@@ -944,24 +946,27 @@ wire_api = "responses"
 ```bash
 export NAN_API_KEY=...          # read by the agent CLI, never by speckfish
 speckfish doctor --harness codex
-speckfish implement "a tiny JSON task CLI" --harness codex --yes   # Codex is implement-only
+speckfish plan --harness codex --allow-shell plan                 # workspace-write sandbox
+speckfish review --harness codex --allow-shell review             # workspace-write for its report
+speckfish implement "a tiny JSON task CLI" --harness codex --yes --unsafe
 ```
 
-Two things measured on codex-cli 0.169, both now handled by the adapter:
+The adapter keeps these rules explicit:
 
 - `wire_api = "chat"` is rejected outright; the provider must expose `/v1/responses`.
-- `codex exec` stays in a **read-only** sandbox even with `--sandbox workspace-write` or
-  `-c sandbox_mode=workspace-write` (the banner still says `sandbox: read-only`), so the agent answers
-  in prose and writes nothing. The adapter runs `--dangerously-bypass-approvals-and-sandbox`; headless
-  runs have nobody to approve anything, but it does mean the agent has full filesystem access.
+- Read-only steps run with `-s read-only`; design and other writing steps run with
+  `-s workspace-write`. Both keep Codex's OS sandbox and normal approvals, with no
+  `--dangerously-bypass-approvals-and-sandbox`.
+- `implement` keeps the existing `--dangerously-bypass-approvals-and-sandbox` policy and therefore still
+  requires `--unsafe` or `config unsafe=true`. Outside `implement`, Codex's shell use remains opt-in through
+  `--allow-shell kind[,kind]`.
 
 `speckfish` now also **verifies the artifact** instead of trusting the exit code: a `specify` run that
 writes no `specs/*/spec.md` is reported as a failure.
 
-Codex is now limited to `implement`; its historical Spec Kit experiments are not available through this
-adapter. Use Claude for `specify`, `plan`, `tasks`, `analyze`, `review`, `drift` and `split`.
-Copilot is also limited to `implement`: non-implement steps reject both rather than silently granting
-all tools and paths.
+Codex can run `specify`, `plan`, `tasks`, `analyze`, `review`, `drift`, `split` and the other step kinds with
+the applicable sandbox profile. Copilot remains limited to `implement`: non-implement steps reject it rather
+than silently granting all tools and paths.
 
 ### Which agent runs, and which model
 
@@ -970,12 +975,12 @@ decide who runs the steps. The executor is picked independently, from `--harness
 or your saved choice in `~/.speckfish/harness.json`, and defaults to `auto` = the first agent CLI found
 installed, in this order: **claude → copilot → codex**. A `harness` in `.speckfish/config.json` is ignored:
 a repository cannot choose which agent runs on your machine. Copilot comes after Claude but is only
-accepted by `implement`; `review`, `drift`, `split` and other read-only steps reject it with exit 3, so
-choose Claude explicitly for those steps when Copilot is the only installed CLI.
+accepted by `implement`; `review`, `drift`, `split` and other non-implement steps reject it with exit 3, so
+choose Claude or Codex explicitly for those steps when Copilot is the only installed CLI.
 
 | Question | How it is decided |
 |---|---|
-| Which agent runs `specify`/`plan`/`review` | `--harness claude\|copilot\|codex` (also accepted after the subcommand), `SPECKFISH_HARNESS`, or your choice in `~/.speckfish/harness.json`; default `auto`. A repository's `harness` is ignored. For Spec Kit and read-only steps use Claude; Copilot and Codex are rejected with exit 3 |
+| Which agent runs `specify`/`plan`/`review` | `--harness claude\|copilot\|codex` (also accepted after the subcommand), `SPECKFISH_HARNESS`, or your choice in `~/.speckfish/harness.json`; default `auto`. A repository's `harness` is ignored. Copilot is limited to `implement`; Codex uses its per-step sandbox and needs `--allow-shell` outside `implement` |
 | Which model | you do not choose one by default: the agent CLI uses its own default/pinned model. Force it with `--model <name>` (forwarded to `claude --model`, `copilot --model`, `codex --model`) |
 | What actually ran | every step records `harness` and `model` in `state.json` and `<step>.result.json`; the summary line prints `model: …` |
 
@@ -1002,9 +1007,10 @@ that takes over when the first one runs out of quota or credentials, stored in `
 (`--fallback` for one run). A `harness`, `fallback` or `permissions` in a cloned `.speckfish/config.json` is
 ignored with a note.
 
-**Codex needs your consent and is limited to `implement`.** It runs with its sandbox and approvals off, so
-speckfish refuses it until you say so:
-`speckfish config unsafe=true`, `--unsafe` for one run, or `SPECKFISH_UNSAFE=1`. The console asks when you choose it.
+**Only Codex `implement` needs the unsafe consent.** Safe steps use `-s read-only` or `-s workspace-write`
+and require the exact `--allow-shell` grant instead. `implement` turns the sandbox and approvals off, so it
+is refused until you accept it with `speckfish config unsafe=true`, `--unsafe` for one run, or
+`SPECKFISH_UNSAFE=1`. The console asks when you choose Codex.
 
 ### Headless vs interactive
 
@@ -1041,7 +1047,7 @@ $ speckfish review --interactive
 | `0` | step succeeded / review without blockers |
 | `1` | review with blockers |
 | `2` | execution error (timeout, budget, missing report) |
-| `3` | incomplete environment (`doctor` fails), no quota or credentials, a corrupt `config.json`, an EGM that is not trusted, codex without consent, Codex or Copilot requested for a non-implement step, or a Spec Kit step without an exact shell grant |
+| `3` | incomplete environment (`doctor` fails), no quota or credentials, a corrupt `config.json`, an EGM that is not trusted, Codex `implement` without unsafe consent, Copilot outside `implement`, or a step without its required exact shell grant |
 | `130` | interrupted with Ctrl+C |
 
 ## Settings and environment variables
@@ -1058,8 +1064,8 @@ environment error instead of printing a traceback; unknown keys are ignored with
 | `language` | `en` | language of the generated documents |
 | `profile` | `speckit` | review criteria profile |
 | `permissions` | `scoped` | `scoped`: read-only steps (`review`, `drift`, the `--split` inventory) get no shell; `open`: every step gets every tool. Stored in `~/.speckfish/permissions.json`; a repo value is ignored |
-| `allow_shell` | — | exact step kinds allowed to use a shell for Spec Kit scripts. Stored in `~/.speckfish/shell.json`; a repo value is ignored |
-| `unsafe` | `false` | accept an agent that runs with no sandbox (codex). Saved for this project in `~/.speckfish/unsafe.json`, not in the repo: an `unsafe` inside `.speckfish/config.json` is ignored |
+| `allow_shell` | — | exact step kinds allowed to use a shell: Spec Kit scripts, plus every non-`implement` Codex step. Stored in `~/.speckfish/shell.json`; a repo value is ignored |
+| `unsafe` | `false` | accept Codex `implement`, which runs with no sandbox or approvals. Saved for this project in `~/.speckfish/unsafe.json`, not in the repo: an `unsafe` inside `.speckfish/config.json` is ignored |
 | `env_allowlist` | — | `NAME,PREFIX_*`: the only variables the agent inherits (plus what it needs to start and its provider's) |
 | `keep_runs` | `50` | old run folders deleted after each command (`0` = never); a run `status` or `report` still needs is kept |
 | `fullscreen` | `true` | the console takes the whole terminal |
@@ -1110,10 +1116,13 @@ and what reaches them. The short version (full model and CI advice in [SECURITY.
 - **Shell is opt-in outside `implement`.** `review`, `drift`, `specify`, `plan`, `tasks`, `analyze` and the
   other Spec Kit steps run Claude with `Bash` and `PowerShell` denied. A step that needs its scripts must be
   granted with `--allow-shell kind[,kind]` for one run or `config allow_shell=...` in
-  `~/.speckfish/shell.json`; otherwise it fails with exit 3 before launching. `--allow-shell` explicitly
-  accepts execution **without a sandbox**; a repository's value is ignored. `permissions=open` is a separate
-  user-only global grant stored in `~/.speckfish/permissions.json`.
-- **Codex is opt-in** (`config unsafe=true`) and limited to `implement`; it runs there with no sandbox.
+  `~/.speckfish/shell.json`; otherwise it fails with exit 3 before launching. For Claude Spec Kit scripts,
+  `--allow-shell` explicitly accepts execution **without a sandbox**; Codex commands stay inside its
+  `-s read-only`/`-s workspace-write` sandbox. A repository's value is ignored. `permissions=open` is a
+  separate user-only global grant stored in `~/.speckfish/permissions.json`.
+- **Codex is sandboxed outside `implement`.** Read-only steps use `-s read-only`, writing/design steps
+  `-s workspace-write`, and all non-`implement` steps need `--allow-shell`. Only `implement` uses the
+  no-sandbox bypass, and that remains behind `config unsafe=true`.
 - **EGM is pinned and trusted by hash.** `init` installs a verified version and trusts it; an EGM that comes
   with a repository is not loaded until you run `speckfish trust`.
 - **`@file` stays inside the project** unless you pass `--allow-outside-root`.

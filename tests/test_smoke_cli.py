@@ -120,7 +120,7 @@ def test_codex_argv(tmp_path):
     assert inv.stdin is not None and "p" in inv.stdin
     assert "--json" in inv.argv                       # live NDJSON events, not one silent stream
     assert inv.argv[inv.argv.index("exec") + 1] == "--json"
-    # 0.169 ignores --sandbox workspace-write in exec: only the bypass actually writes files
+    # implement alone keeps the no-sandbox bypass; design steps use workspace-write
     assert "--dangerously-bypass-approvals-and-sandbox" in inv.argv
 
 

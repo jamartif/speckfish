@@ -10,10 +10,8 @@ from . import decisions, prompts, toolchain
 from .config import STATE_DIR, Config, find_git, norm, run_cmd, which
 from .harnesses import (
     REGISTRY,
-    CodexPolicyError,
     CopilotPolicyError,
     Harness,
-    codex_allowed,
     copilot_allowed,
     get_harness,
 )
@@ -502,8 +500,6 @@ def run_batch(cfg: Config, action: str, features: list[Path], h: Harness, rid: s
     alt = _fallback_for(cfg, fallback)
     if alt is not None and alt.name == "copilot" and not copilot_allowed(action):
         raise CopilotPolicyError(action)
-    if alt is not None and alt.name == "codex" and not codex_allowed(action):
-        raise CodexPolicyError(action)
     skipped = [f.name for f in features if skip and skip(f)]
     todo = [f for f in features if f.name not in skipped]
     out: dict = {"run_id": rid, "action": action, "harness": h.name, "steps": {},

@@ -444,7 +444,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--model", default=None,
                         help="model passed to the agent CLI (default: the CLI's own choice)")
     common.add_argument("--unsafe", action="store_true",
-                        help="accept an agent that runs with no sandbox (codex) for this run")
+                        help="accept Codex implement, which runs with no sandbox or approvals, for this run")
     common.add_argument("--allow-outside-root", action="store_true",
                         help="let @file read files outside the project folder")
     common.add_argument("--json", action="store_true", help="JSON output on stdout")
@@ -1794,7 +1794,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.cmd in ("go", "next") and not (getattr(args, "explain", False) or args.dry_run):
         from . import execution_policy as EP
         try:
-            EP.require_command_shell(cfg)
+            selected = args.harness or cfg.harness or "auto"
+            if selected == "auto":
+                from .harnesses import detect_order
+                installed = detect_order()
+                selected = installed[0] if installed else "claude"
+            codex_shell = selected == "codex" or cfg.fallback == "codex"
+            kinds = EP.command_shell_kinds("codex" if codex_shell else selected)
+            EP.require_command_shell(cfg, kinds, "codex" if codex_shell else selected)
         except SystemExit as e:
             msg = str(e) or "shell consent required"
             emit({"error": msg}, args.json, f"ERROR: {msg}")

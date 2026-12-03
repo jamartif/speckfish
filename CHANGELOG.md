@@ -3,6 +3,21 @@
 Every release is published with the wheel, the source distribution and `SHA256SUMS.txt` on
 <https://github.com/jamartif/speckfish/releases>.
 
+## Unreleased
+
+- **Codex gets a sandbox profile per step instead of being limited to `implement`.** Read-only steps
+  (`analyze`, `audit` and `split`) run `codex exec -s read-only`; `review`, `drift`, design and other
+  writing steps (`constitution`, `specify`, `clarify`, `plan`, `tasks`, `revise`, and their siblings) run
+  `-s workspace-write`. Review and drift need it because EGM writes their Markdown reports under
+  `.speckfish/runs`. `implement` keeps the existing `--dangerously-bypass-approvals-and-sandbox` path,
+  still gated by the project's `unsafe` consent. The adapter no longer injects `--sandbox` or
+  `--ignore-user-config`, so the provider configured in `~/.codex/config.toml` keeps working.
+- **Every non-`implement` Codex step requires the exact `--allow-shell` grant.** Codex runs shell commands
+  inside its selected OS sandbox, but shell access stays opt-in. `go` and `next` preflight the complete
+  safe Codex step set once, including `review`, `drift` and `split`, so they fail before launching an agent.
+  Interactive Codex sessions use the same profiles. `CodexPolicyError` and the implement-only checks are
+  removed; `permissions(kind)` now reports the actual sandbox and shell grant.
+
 ## v0.5.0 — 2026-12-02
 
 Migration: if you use generated Claude slash commands from an older release, run

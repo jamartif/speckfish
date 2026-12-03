@@ -79,7 +79,9 @@ def test_the_permissions_line_says_what_the_agent_gets(tmp_path):
     claude = ClaudeHarness(_cfg(tmp_path))
     assert "no Bash, PowerShell" in claude.permissions("review")
     assert "includes a shell" in claude.permissions("implement")
-    assert "NO sandbox" in CodexHarness(_cfg(tmp_path)).permissions("review")
+    assert "workspace-write sandbox" in CodexHarness(_cfg(tmp_path)).permissions("review")
+    assert "workspace-write sandbox" in CodexHarness(_cfg(tmp_path)).permissions("plan")
+    assert "NO sandbox" in CodexHarness(_cfg(tmp_path)).permissions("implement")
     assert "all tools" in CopilotHarness(_cfg(tmp_path)).permissions("review")
 
 
@@ -99,17 +101,15 @@ def have_agents(monkeypatch):
     monkeypatch.setattr(H.shutil, "which", lambda name: f"/bin/{name}" if name in ("claude", "codex") else None)
 
 
-def test_codex_is_refused_until_the_person_accepts_it(tmp_path, have_agents):
-    with pytest.raises(SystemExit, match="sandbox"):
-        H.get_harness(_cfg(tmp_path), "codex")
+def test_codex_safe_steps_do_not_require_the_unsafe_consent(tmp_path, have_agents):
+    assert H.get_harness(_cfg(tmp_path), "codex").name == "codex"
     assert H.get_harness(_cfg(tmp_path, unsafe=True), "codex").name == "codex"
     assert H.get_harness(_cfg(tmp_path), "claude").name == "claude"
 
 
-def test_auto_never_picks_codex_by_itself(tmp_path, monkeypatch):
+def test_auto_can_pick_codex_for_its_safe_profiles(tmp_path, monkeypatch):
     monkeypatch.setattr(H.shutil, "which", lambda name: "/bin/codex" if name == "codex" else None)
-    with pytest.raises(SystemExit, match="sandbox"):
-        H.get_harness(_cfg(tmp_path), None)
+    assert H.get_harness(_cfg(tmp_path), None).name == "codex"
 
 
 def test_unsafe_can_be_given_per_run_or_by_environment(tmp_path, have_agents, monkeypatch):
@@ -122,9 +122,9 @@ def test_unsafe_can_be_given_per_run_or_by_environment(tmp_path, have_agents, mo
     assert seen["u"] is True
 
 
-def test_a_fallback_to_codex_without_consent_is_not_used(tmp_path, have_agents):
+def test_a_fallback_to_codex_is_available_for_safe_steps(tmp_path, have_agents):
     from speckfish import steps as S
-    assert S._fallback_for(_cfg(tmp_path), "codex") is None
+    assert S._fallback_for(_cfg(tmp_path), "codex").name == "codex"
     assert S._fallback_for(_cfg(tmp_path, unsafe=True), "codex").name == "codex"
 
 

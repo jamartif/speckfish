@@ -33,8 +33,10 @@ def test_a_repo_cannot_grant_itself_unsafe(tmp_path):
 def test_the_refusal_says_the_repo_setting_was_ignored(tmp_path, monkeypatch):
     _write_repo_config(tmp_path, harness="codex", unsafe=True)
     monkeypatch.setattr(H.shutil, "which", lambda name: "/bin/" + name)
+    cfg = Config.load(tmp_path)
     with pytest.raises(SystemExit) as e:
-        H.get_harness(Config.load(tmp_path), "codex")
+        runner.run_step(cfg, H.CodexHarness(cfg), "implement", "p", tmp_path, "rid", None,
+                        dry_run=True, kind="implement")
     assert "a repository cannot grant that" in str(e.value) and "~/.speckfish" in str(e.value)
 
 

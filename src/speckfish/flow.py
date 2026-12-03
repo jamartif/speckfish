@@ -21,7 +21,7 @@ from . import risk as RK
 from . import steps as S
 from . import verify as V
 from .config import Config, find_report, norm, parse_consolidated
-from .harnesses import CodexPolicyError, CopilotPolicyError, codex_allowed, copilot_allowed
+from .harnesses import CopilotPolicyError, copilot_allowed, require_step_consent
 from .runner import StepResult, run_step
 from .store import read_json_cached, write_json_atomic
 from .workspace import (
@@ -828,8 +828,6 @@ def run_with_fallback(cfg: Config, fallback: str | None, harness, call,
     if S._needs_fallback(res) and alt is not None:
         if alt.name == "copilot" and getattr(res, "kind", "") and not copilot_allowed(res.kind):
             raise CopilotPolicyError(res.kind)
-        if alt.name == "codex" and getattr(res, "kind", "") and not codex_allowed(res.kind):
-            raise CodexPolicyError(res.kind)
         if sticky is not None:
             sticky["alt"] = alt
         return call(alt), f"{harness.name} -> {alt.name}"
@@ -971,6 +969,8 @@ def advance(cfg: Config, feature: Path, rid: str, harness, *, implement: bool = 
             stream: bool = True, dry_run: bool = False, only_one: bool = False,
             chunk: int = CHUNK_DEFAULT, sticky: dict | None = None) -> dict:
     """Take a feature as far as the options allow, one step at a time, stopping at the first problem."""
+    if implement:
+        require_step_consent(cfg, harness, "implement")
     budget = budget or Budget(None)
     out: dict = {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
     revisions = converges = stalled = design_steps = 0
@@ -1086,8 +1086,6 @@ def _split_with_fallback(cfg: Config, fallback: str | None, harness, call,
         return out, None
     if alt.name == "copilot" and not copilot_allowed("split"):
         raise CopilotPolicyError("split")
-    if alt.name == "codex" and not codex_allowed("split"):
-        raise CodexPolicyError("split")
     sticky["alt"] = alt
     return call(alt), f"{harness.name} -> {alt.name}"
 
@@ -1101,6 +1099,8 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
           jobs: int = 1, review_spec: bool = False) -> dict:
     """idea -> specs -> plans -> tasks -> reviewed design (-> code -> drift), resumable."""
     h = harness or S.get_harness(cfg)
+    if implement:
+        require_step_consent(cfg, h, "implement")
     rid = S.ensure_run(cfg, None)
     meter = Budget(budget)
     sticky: dict = {}
