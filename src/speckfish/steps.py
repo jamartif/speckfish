@@ -900,9 +900,22 @@ def do_specify_split(cfg: Config, material: str, run_id: str | None = None,
         out["error_kind"] = inventory.error_kind
     payload = inventory_payload(inventory, cfg)
     raw_features = payload.get("features") or []
-    features = ([feature for item in raw_features if (feature := _split_feature(item)) is not None]
-                if isinstance(raw_features, list) else [])
+    features = []
+    invalid = not isinstance(raw_features, list)
+    if isinstance(raw_features, list):
+        for item in raw_features:
+            feature = _split_feature(item)
+            if feature is None:
+                invalid = True
+            else:
+                features.append(feature)
     out["features"] = [f.get("title", "") for f in features]
+    if invalid:
+        out["features"] = []
+        out["error"] = ("the split inventory was incomplete or invalid: it contained an invalid or "
+                        "placeholder feature; no features.json or specs were created")
+        out["raw"] = (inventory.raw_tail or "")[:1500]
+        return out
     # the inventory is the cheap, high-value half: let the user approve the cut before paying for N specs
     # never overwrite an approved cut with nothing: a --dry-run (or a failed inventory) has no features
     if features and not dry_run:

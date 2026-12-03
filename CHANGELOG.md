@@ -10,7 +10,8 @@ Every release is published with the wheel, the source distribution and `SHA256SU
   message too, while their existing bounded text remains only for display and summaries.
 - **A truncated or placeholder split inventory fails instead of inventing a feature.** JSON that lacks a
   real title and description is rejected before any spec is created, so the prompt's `short name` example
-  cannot become `001-short-name`.
+  cannot become `001-short-name`. A mixed inventory is rejected as a whole if any entry is invalid or a
+  placeholder; valid siblings do not make it acceptable.
 - **Format strings are not shown as file paths in progress.** Quoted values such as `%s\n` are ignored when
   the live line describes a read, so it no longer says `reading %s/n`.
 - **Terminal confirmations show their `[y/N]` prompt before waiting for input.** The shell, `verify` and
