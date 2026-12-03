@@ -8,6 +8,10 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 - **A multi-feature `go` leaves the next `implement` on the first pending feature.** After designing
   several features without `--implement`, speckfish points `.specify/feature.json` at the first feature
   with pending tasks instead of leaving it on the last one processed.
+- **`implement --all` works through the project's pending features.** The command visits `specs/` in
+  ascending order, skips features whose tasks are all completed, warns about missing or empty
+  `tasks.md`, and stops at the first failure or blocking decision. The console accepts `/implement --all`,
+  and the existing verification, chunk-review, budget and confirmation options apply unchanged.
 
 ## v0.5.2 — 2026-12-03
 

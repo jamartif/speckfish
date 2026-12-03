@@ -541,7 +541,7 @@ Global flags accepted by every command (before or after the subcommand):
 
 | Command | Options | What it does |
 |---|---|---|
-| `implement` | `--feature` · `--yes` · `--verify` · `--strict` · `--review-chunks` | writes code and tests (one feature, gated on purpose); with `--verify` runs each task's `check:` and unticks the ones that fail; with `--review-chunks` reviews each chunk's diff by risk tier |
+| `implement` | `--feature` · `--all` · `--yes` · `--verify` · `--strict` · `--review-chunks` | writes code and tests (one feature by default, gated on purpose); `--all` walks pending features in order; with `--verify` runs each task's `check:` and unticks the ones that fail; with `--review-chunks` reviews each chunk's diff by risk tier |
 | `verify` | `--feature` · `--strict` · `--yes` | runs the `check:` of every ticked task, writes `verification.md` + `verify.json` (exit 0 clean, 1 failing, 2 no `tasks.md`) |
 | `decide <Qn>` | `--approve` · `--reject` · `[note]` · `--feature` | closes an entry of the decision queue with your decision, note and the date |
 | `findings` | `--feature` · `--stats` · `outcome <id> <outcome>` | the findings ledger: list, noise statistics, close a finding as `fixed`, `false`, `intentional` or `irrelevant` |
@@ -745,8 +745,17 @@ plan  ·  7 feature(s)  ·  run 20261114-123556
   stopped at 003-capture-grouping-problems: fix it and re-run, earlier features are done
 ```
 
-`implement` deliberately has no `--all-features`: it writes code, so each feature is launched and
-reviewed on its own.
+`implement --all` writes code feature by feature, in `specs/` order. It skips features whose tasks are
+all ticked and warns about feature folders without `tasks.md` or without any tasks. The next feature
+only starts after the previous one finishes cleanly; a failure or blocking decision stops the batch and
+the summary shows what was completed before it.
+
+```bash
+speckfish implement --all --yes                     # pending features, 001 -> 002 -> 003
+speckfish implement --all --yes --verify --review-chunks
+```
+
+In the interactive console the command is `/implement --all`; the usual confirmation still runs first.
 
 `review` and `drift` also take `--all-features` (review picks `plan.md` when it exists, `spec.md`
 otherwise), so a whole project is one command instead of a shell loop:
@@ -774,8 +783,7 @@ speckfish review specs/002-open-remember-repos/spec.md
 speckfish drift specs/003-safe-staging-commit
 ```
 
-Looping over every feature is deliberately not automatic yet: planning eight features is eight paid
-agent runs. If you want a batch mode (`plan --all-features`), ask for it and it gets built.
+Batch modes are opt-in: planning or implementing eight features still means eight paid agent runs.
 
 ### Approve the cut before paying for it
 

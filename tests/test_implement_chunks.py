@@ -326,6 +326,66 @@ def test_implement_passes_the_chunk_options_through(project, monkeypatch):
     assert seen["feature"] == "001-a"
 
 
+def test_implement_all_walks_features_in_order(project, monkeypatch):
+    for name in ("001-a", "002-b", "003-c"):
+        _feature(project, name=name)
+    calls = []
+
+    def loop(cfg, feature, rid, harness, **kwargs):
+        calls.append(feature.name)
+        return {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
+
+    monkeypatch.setattr(C, "get_harness", lambda cfg, name=None: NS(name="fake"))
+    monkeypatch.setattr(flow, "implement_loop", loop)
+    assert C.main(["--root", str(project), "implement", "--yes", "--all"]) == C.EXIT_OK
+    assert calls == ["001-a", "002-b", "003-c"]
+
+
+def test_implement_all_skips_completed_and_features_without_tasks(project, monkeypatch, capsys):
+    _feature(project, name="001-a")
+    _feature(project, "- [x] T001 done\n", name="002-b")
+    no_tasks = project / "specs" / "003-c"
+    no_tasks.mkdir(parents=True)
+    (no_tasks / "spec.md").write_text("# s", encoding="utf-8")
+    calls = []
+
+    def loop(cfg, feature, rid, harness, **kwargs):
+        calls.append(feature.name)
+        return {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
+
+    monkeypatch.setattr(C, "get_harness", lambda cfg, name=None: NS(name="fake"))
+    monkeypatch.setattr(flow, "implement_loop", loop)
+    code = C.main(["--root", str(project), "implement", "--yes", "--all"])
+    output = capsys.readouterr().out
+
+    assert code == C.EXIT_OK and calls == ["001-a"]
+    assert "SKIPPED 002-b: all tasks completed" in output
+    assert "SKIPPED 003-c: no tasks.md" in output
+
+
+def test_implement_all_stops_at_the_first_failure(project, monkeypatch):
+    for name in ("001-a", "002-b", "003-c"):
+        _feature(project, name=name)
+    calls = []
+
+    def loop(cfg, feature, rid, harness, **kwargs):
+        calls.append(feature.name)
+        stopped = "implement" if feature.name == "002-b" else None
+        return {"name": feature.name, "steps": [], "stopped": stopped,
+                "reason": "the chunk failed" if stopped else "", "switched": []}
+
+    monkeypatch.setattr(C, "get_harness", lambda cfg, name=None: NS(name="fake"))
+    monkeypatch.setattr(flow, "implement_loop", loop)
+    code = C.main(["--root", str(project), "implement", "--yes", "--all"])
+    assert code == C.EXIT_ERROR
+    assert calls == ["001-a", "002-b"]
+
+
+def test_implement_all_conflicts_with_feature():
+    with pytest.raises(SystemExit):
+        C.build_parser().parse_args(["implement", "--all", "--feature", "001"])
+
+
 def test_the_default_chunk_is_five(project):
     args = C.build_parser().parse_args(["implement", "--yes"])
     assert args.chunk == 5 and args.max_chunks == 0

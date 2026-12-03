@@ -456,7 +456,7 @@ def build_parser() -> argparse.ArgumentParser:
     common.add_argument("--no-progress", action="store_true",
                         help="do not print the live progress line while an agent works")
     common.add_argument("--dry-run", action="store_true", help="print the command without running it")
-    p = argparse.ArgumentParser(prog="speckfish", parents=[common],
+    p = argparse.ArgumentParser(prog="speckfish", parents=[common], allow_abbrev=False,
                                 description="Headless orchestrator for Spec Kit + EGM over agent CLIs.")
     sub = p.add_subparsers(dest="cmd", required=True)
 
@@ -567,9 +567,24 @@ def build_parser() -> argparse.ArgumentParser:
         sp = sub.add_parser(skill, help=f"{spec['skill']} → writes {spec['writes']}")
         sp.add_argument("args", nargs="?", default="", help=spec["hint"] or "no arguments")
         sp.add_argument("--run-id", default=None)
-        sp.add_argument("--feature", default=None,
-                        help="feature to work on: number (002), name or path (default: the active one)")
-        if skill not in ("constitution",):
+        if skill == "implement":
+            selection = sp.add_mutually_exclusive_group()
+            selection.add_argument("--feature", default=None,
+                                   help="feature to implement: number (002), name or path "
+                                        "(default: the active one)")
+            selection.add_argument("--all", "--all-features", dest="all_features", action="store_true",
+                                   help="implement every feature in order, skipping completed features "
+                                        "and features without tasks")
+            selection.add_argument("--only", default=None,
+                                   help="only these features, by position: 2,4,5")
+            selection.add_argument("--from-feature", type=int, default=None,
+                                   help="from this feature position onwards")
+            sp.add_argument("--skip-existing", action="store_true",
+                            help="skip the features that already have the artifact for this step")
+        else:
+            sp.add_argument("--feature", default=None,
+                            help="feature to work on: number (002), name or path (default: the active one)")
+        if skill not in ("constitution", "implement"):
             add_feature_selection(sp)
         if spec.get("dangerous"):
             sp.add_argument("--yes", action="store_true",
@@ -945,6 +960,7 @@ def cmd_skill(run: Run) -> int:
 def cmd_implement(run: Run) -> int:
     """Write the code of one or more features, a chunk of tasks per agent call."""
     from . import flow
+    from .workspace import parse_tasks
     args, cfg = run.args, run.cfg
     spec = SKILL_SPECS["implement"]
     if not getattr(args, "yes", False) and not args.dry_run:
@@ -952,7 +968,23 @@ def cmd_implement(run: Run) -> int:
                f"Re-run with --yes to confirm, or --dry-run to see the command first.")
         run.emit({"error": msg, "writes": spec["writes"]}, f"refusing: {msg}")
         return EXIT_ENV
-    if is_batch(args):
+    skipped: list[dict] = []
+    if getattr(args, "all_features", False):
+        specs_dir = cfg.root / "specs"
+        candidates = sorted(p for p in specs_dir.iterdir() if p.is_dir()) if specs_dir.is_dir() else []
+        feats = []
+        for feat in candidates:
+            tasks_path = feat / "tasks.md"
+            tasks = parse_tasks(tasks_path)
+            if not tasks_path.exists():
+                skipped.append({"feature": feat.name, "reason": "no tasks.md"})
+            elif not tasks:
+                skipped.append({"feature": feat.name, "reason": "tasks.md has no tasks"})
+            elif all(task["done"] for task in tasks):
+                skipped.append({"feature": feat.name, "reason": "all tasks completed"})
+            else:
+                feats.append(feat)
+    elif is_batch(args):
         feats = run.batch_features(NO_FEATURE_HINT)
         if feats is None:
             return EXIT_ERROR
@@ -964,7 +996,16 @@ def cmd_implement(run: Run) -> int:
     rid = S.ensure_run(cfg, args.run_id)
     meter = flow.Budget(args.budget)
     out: dict = {"run_id": rid, "ok": True, "blockers": 0, "features": {}, "spent": 0,
-                 "budget": args.budget}
+                 "budget": args.budget, "skipped": skipped}
+    if not feats:
+        if skipped:
+            out["note"] = "no feature has pending implementation tasks"
+            run.emit(out, flow_summary(out))
+            return EXIT_OK
+        msg = "no features found under specs/"
+        out.update(ok=False, error=msg)
+        run.emit(out, flow_summary(out))
+        return EXIT_ERROR
     for feat in feats:
         S.set_active_feature(cfg, feat)
         result = flow.implement_loop(cfg, feat, rid, run.harness(), chunk=args.chunk,
@@ -1459,6 +1500,8 @@ def flow_summary(out: dict) -> str:
         lines.append(out["note"])
     if out.get("error"):
         lines.append(f"ERROR  {out['error']}")
+    for item in out.get("skipped") or []:
+        lines.append(f"SKIPPED {item['feature']}: {item['reason']}")
     for name, feat in (out.get("features") or {}).items():
         st = feat.get("state") or {}
         tasks = f"  tasks {st['tasks_done']}/{st['tasks_total']}" if st.get("tasks_total") else ""
