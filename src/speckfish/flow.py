@@ -16,7 +16,7 @@ from pathlib import Path
 
 from . import decisions as D
 from . import ledger as L
-from . import prompts, toolchain
+from . import prompts, spec_context, toolchain
 from . import risk as RK
 from . import steps as S
 from . import verify as V
@@ -450,10 +450,10 @@ def _verify_chunk(cfg: Config, feature: Path, rid: str, ids: list[str], before: 
     return failed, "  [verify: " + "; ".join(parts) + "]"
 
 
-def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
-                       stream: bool = True, dry_run: bool = False,
-                       skip: frozenset[str] = frozenset(),
-                       budget: float | None = None) -> StepResult:
+def _do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
+                        stream: bool = True, dry_run: bool = False,
+                        skip: frozenset[str] = frozenset(),
+                        budget: float | None = None) -> StepResult:
     """Implement the next `chunk` pending tasks; with `--review-chunks`, then review what they changed."""
     if _budget_exhausted(budget):
         return _budget_stop(f"implement-{feature.name}", "implement", "the chunk")
@@ -469,6 +469,19 @@ def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int
         res.verdict += "  [review-chunks: not a git repository, nothing to compare]"
         return res
     return _review_chunk(cfg, feature, rid, harness, res, base, stream, budget=budget)
+
+
+def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
+                       stream: bool = True, dry_run: bool = False,
+                       skip: frozenset[str] = frozenset(),
+                       budget: float | None = None) -> StepResult:
+    """Run one implement chunk and record its final status after reconcile, verify and review."""
+    res = _do_implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run, skip, budget)
+    never_ran = res.error_kind == "budget" or (res.error_kind == "verify" and res.duration_s == 0)
+    if not dry_run and not never_ran:
+        with contextlib.suppress(Exception):  # editor metadata must never fail a step that already ran
+            spec_context.sync_spec_context(cfg.root, "implement", "implement", res, harness, run_id=rid)
+    return res
 
 
 def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
@@ -579,7 +592,7 @@ def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int =
 
 # ---------------- one fresh-context review per chunk (implement --review-chunks, PLAN.md 5.4) ----------------
 
-_BOOKKEEPING = {"tasks.md", D.QUEUE}         # what speckfish itself keeps up to date is not part of the change
+_BOOKKEEPING = {"tasks.md", D.QUEUE, ".spec-context.json"}  # speckfish keeps these up to date
 _MAX_DIFF = 1_500_000
 
 

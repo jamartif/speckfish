@@ -344,6 +344,7 @@ the remaining steps and features of that run.
 - The agent is asked to end with `BLOCKED: <task id> - <reason>` for any task it cannot finish. A chunk that ticks nothing and says so is reported as `blocked` (exit code 3) with the agent's words, and is not retried.
 - Before `implement` starts, the project's build tools are checked (from the project's files and from the stack in the feature's `plan.md`: `gradlew`/Kotlin → java, `package.json` → node, `Cargo.toml` → cargo, `go.mod`, `*.csproj`, `pom.xml`…). Add your own with `speckfish config require_tools "java,adb"`; `config skip_tools=node` leaves out one it got wrong for the project; `SPECKFISH_SKIP_TOOL_CHECK=1` turns the check off.
 - Each Spec Kit step checks that the agent in use has its skills in the project (`speckfish doctor` shows which agents do); if not, it tells you to run `speckfish init --integration <agent>`. `SPECKFISH_SKIP_SKILL_CHECK=1` turns the check off.
+- If the project uses Spec Kit's editor context, `specs/<feature>/.spec-context.json` follows every step: `currentStep`, `status` and an appended `history` entry are updated atomically. Speckfish never creates the file and ignores a corrupt one.
 
 ### Done means evidence: `check:` and `speckfish verify`
 
