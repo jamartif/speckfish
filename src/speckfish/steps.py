@@ -802,6 +802,32 @@ def json_object_with(text: str, key: str) -> dict:
     return best
 
 
+_PLACEHOLDER_TITLES = frozenset({"short name", "feature title", "title", "name"})
+_PLACEHOLDER_DESCRIPTIONS = (
+    "self-contained description of the feature",
+    "description of the feature",
+)
+
+
+def _split_feature(item: object) -> dict | None:
+    """A real inventory feature: non-empty title and description, not the prompt's example placeholders."""
+    if not isinstance(item, dict):
+        return None
+    title = str(item.get("title") or "").strip()
+    description = str(item.get("description") or "").strip()
+    normal_title = " ".join(title.casefold().split()).strip("<>[]: ")
+    normal_description = " ".join(description.casefold().split())
+    if not title or not description:
+        return None
+    if normal_title in _PLACEHOLDER_TITLES:
+        return None
+    if any(placeholder in normal_description for placeholder in _PLACEHOLDER_DESCRIPTIONS):
+        return None
+    feature = dict(item)
+    feature["title"], feature["description"] = title, description
+    return feature
+
+
 def inventory_payload(res, cfg: Config) -> dict:
     """The split inventory, from structured output or recovered from the step log."""
     data = res.structured if isinstance(res.structured, dict) else {}
@@ -873,7 +899,9 @@ def do_specify_split(cfg: Config, material: str, run_id: str | None = None,
     if not inventory.ok:
         out["error_kind"] = inventory.error_kind
     payload = inventory_payload(inventory, cfg)
-    features = payload.get("features") or []
+    raw_features = payload.get("features") or []
+    features = ([feature for item in raw_features if (feature := _split_feature(item)) is not None]
+                if isinstance(raw_features, list) else [])
     out["features"] = [f.get("title", "") for f in features]
     # the inventory is the cheap, high-value half: let the user approve the cut before paying for N specs
     # never overwrite an approved cut with nothing: a --dry-run (or a failed inventory) has no features
@@ -886,7 +914,8 @@ def do_specify_split(cfg: Config, material: str, run_id: str | None = None,
         return out
 
     if not features:
-        out["error"] = "the agent did not return a usable feature list"
+        out["error"] = ("the split inventory was incomplete or invalid: expected complete JSON with a "
+                        "title and description for every feature; no specs were created")
         out["raw"] = (inventory.raw_tail or "")[:1500]
         return out
 
@@ -944,15 +973,8 @@ def _specify_each(cfg: Config, h: Harness, rid: str, pairs: list[tuple[int, dict
 def extract_features(res, cfg: Config | None = None) -> list[dict]:
     """Pull [{title, description}] out of a split step, whatever the harness returned."""
     found = inventory_payload(res, cfg or Config(root=Path.cwd())).get("features") or []
-    feats = []
-    for item in found:
-        if not isinstance(item, dict):
-            continue
-        title = str(item.get("title") or "").strip()
-        desc = str(item.get("description") or "").strip()
-        if title or desc:
-            feats.append({"title": title or desc[:60], "description": desc or title})
-    return feats
+    return [{"title": f["title"], "description": f["description"]}
+            for item in found if (f := _split_feature(item)) is not None]
 
 
 def do_egm_explore(cfg: Config, kind: str, material: str, run_id: str | None = None,

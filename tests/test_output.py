@@ -76,6 +76,13 @@ def test_json_escaping_and_quote_leftovers_are_removed():
     assert '\\"' not in clean_command(r"""Get-Content \"a.md\"""")
 
 
+def test_format_strings_are_not_mistaken_for_paths():
+    assert describe_command(r"cat '%s\n'", ROOT) == "reading a file"
+    assert describe_command(r"cat '%s\t'", ROOT) == "reading a file"
+    assert describe_command(r"Get-Content 'specs/002/spec.md'; printf '%s\n'", ROOT) == \
+        "reading specs/002/spec.md"
+
+
 # ---------------- what stays on screen ----------------
 
 def _run(events, *, verbose=False, tty=True):

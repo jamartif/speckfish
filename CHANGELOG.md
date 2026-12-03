@@ -5,6 +5,14 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Large agent JSON is parsed from the full message, not the display tail.** Codex no longer loses the
+  start of a `specify --split` inventory over 3,000 characters. Claude and Copilot expose the complete
+  message too, while their existing bounded text remains only for display and summaries.
+- **A truncated or placeholder split inventory fails instead of inventing a feature.** JSON that lacks a
+  real title and description is rejected before any spec is created, so the prompt's `short name` example
+  cannot become `001-short-name`.
+- **Format strings are not shown as file paths in progress.** Quoted values such as `%s\n` are ignored when
+  the live line describes a read, so it no longer says `reading %s/n`.
 - **Terminal confirmations show their `[y/N]` prompt before waiting for input.** The shell, `verify` and
   human-decision prompts are written to `stderr` with an explicit flush, so the REPL no longer appears to
   wait until the person presses Enter and then rejects an empty answer.

@@ -73,7 +73,30 @@ def test_codex_parse_output_reads_the_last_message():
     from speckfish.harnesses import CodexHarness
     parsed = CodexHarness.parse_output(None, "\n".join(CODEX_EVENTS), "", 0)
     assert parsed["text_tail"] == "I will read the skill."
+    assert parsed["full_text"] == "I will read the skill."
     assert parsed["tokens"] == 5
+
+
+def test_codex_keeps_a_split_inventory_larger_than_the_display_tail(tmp_path):
+    from speckfish.harnesses import CodexHarness
+    from speckfish.runner import StepResult
+    from speckfish.steps import inventory_payload
+
+    features = [{"title": f"Feature {n}", "description": f"feature {n} " + "detail " * 120,
+                 "why": "independent"} for n in range(1, 13)]
+    text = json.dumps({"features": features, "notes": "complete inventory"})
+    assert len(text) > 4000
+    event = json.dumps({"type": "item.completed",
+                        "item": {"type": "agent_message", "text": text}})
+    parsed = CodexHarness.parse_output(None, event, "", 0)
+    assert parsed["full_text"] == text
+    assert parsed["text_tail"] == text[-3000:]
+    res = StepResult(step="specify-split", ok=True, exit_code=0, duration_s=1.0,
+                     raw_tail=parsed["full_text"])
+    payload = inventory_payload(res, Config(root=tmp_path))
+    assert [feature["title"] for feature in payload["features"]] == \
+        [feature["title"] for feature in features]
+    assert payload["notes"] == "complete inventory"
 
 
 def test_shell_wrappers_are_stripped_from_activity():
