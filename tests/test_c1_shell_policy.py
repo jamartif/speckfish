@@ -1,6 +1,7 @@
 """C1: shell access is opt-in per exact step kind and Codex uses step-specific sandbox profiles."""
 from __future__ import annotations
 
+import io
 import json
 import os
 import sys
@@ -16,6 +17,23 @@ from speckfish import runner as R
 from speckfish import steps as S
 from speckfish.config import Config
 from speckfish.harnesses import ClaudeHarness, CodexHarness
+
+
+class _RecordingStderr(io.StringIO):
+    def __init__(self):
+        super().__init__()
+        self.events: list[tuple[str, str]] = []
+
+    def isatty(self):
+        return True
+
+    def write(self, text):
+        self.events.append(("write", text))
+        return super().write(text)
+
+    def flush(self):
+        self.events.append(("flush", ""))
+        super().flush()
 
 
 def _cfg(root: Path, **kw) -> Config:
@@ -40,6 +58,26 @@ def test_plan_without_consent_fails_before_building_the_agent(tmp_path):
     with pytest.raises(EP.ShellPolicyError) as error:
         R.run_step(_cfg(tmp_path), h, "plan", "p", tmp_path, "rid", None, kind="plan")
     assert error.value.code == 3 and not built
+
+
+@pytest.mark.parametrize("command", [False, True])
+def test_shell_prompt_is_flushed_to_stderr_before_input(tmp_path, monkeypatch, command):
+    err = _RecordingStderr()
+    monkeypatch.setattr(sys, "stdin", NS(isatty=lambda: True))
+    monkeypatch.setattr(sys, "stderr", err)
+
+    def answer():
+        err.events.append(("input", ""))
+        return "y"
+
+    monkeypatch.setattr("builtins.input", answer)
+    cfg = _cfg(tmp_path)
+    if command:
+        EP.require_command_shell(cfg, ("plan", "tasks"))
+    else:
+        assert EP.require_shell(cfg, "plan") is True
+    assert [event for event, _text in err.events[-3:]] == ["write", "flush", "input"]
+    assert any("[y/N]" in text for _event, text in err.events[:-1])
 
 
 def test_allow_shell_flag_grants_only_that_execution(tmp_path, monkeypatch):

@@ -24,8 +24,20 @@ TASKS = "# Tasks\n- [ ] T001 Bootstrap\n- [ ] T002 Probe on the phone\n- [ ] T00
 
 
 class _TTYErr(io.StringIO):
+    def __init__(self):
+        super().__init__()
+        self.events: list[tuple[str, str]] = []
+
     def isatty(self):
         return True
+
+    def write(self, text):
+        self.events.append(("write", text))
+        return super().write(text)
+
+    def flush(self):
+        self.events.append(("flush", ""))
+        super().flush()
 
 
 def _confirm(monkeypatch) -> None:
@@ -224,6 +236,22 @@ def test_rejecting_a_parked_design_gives_it_fresh_rounds(tmp_path, monkeypatch):
     assert L.rounds_used(L.read(cfg.root), "001-a/doc", cfg.root) == 0
     flow.advance(cfg, feat, "20260101-000000", NS(name="fake"), analyze=False, drift=False, max_rounds=10)
     assert len(fake.revise_got) == 3, "the same blocker is sent again after a rejection"
+
+
+def test_human_decision_prompt_is_flushed_to_stderr_before_input(monkeypatch):
+    err = _TTYErr()
+    monkeypatch.setattr(sys, "stdin", NS(isatty=lambda: True))
+    monkeypatch.setattr(sys, "stderr", err)
+
+    def answer():
+        err.events.append(("input", ""))
+        return "y"
+
+    monkeypatch.setattr("builtins.input", answer)
+    run = NS(emit=lambda *_args: None)
+    assert C._confirm_human_decision(run, "Close Q1?") is True
+    assert [event for event, _text in err.events[-3:]] == ["write", "flush", "input"]
+    assert any("Confirm? [y/N]" in text for _event, text in err.events[:-1])
 
 
 # ---------------- an agent never closes a decision ----------------

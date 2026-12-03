@@ -1162,7 +1162,8 @@ def _confirm_human_decision(run: Run, prompt: str) -> bool:
         return False
     print(prompt + " This changes the private decision journal.", file=sys.stderr)
     try:
-        answer = input("Confirm? [y/N] ").strip().lower()
+        print("Confirm? [y/N] ", end="", file=sys.stderr, flush=True)
+        answer = input().strip().lower()
     except EOFError:
         answer = ""
     if answer not in ("y", "yes", "s", "si", "sí"):

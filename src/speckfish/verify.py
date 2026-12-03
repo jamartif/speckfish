@@ -79,7 +79,8 @@ def ensure_consent(cfg, tasks: list[dict], yes: bool = False) -> tuple[bool, str
     print(f"speckfish will run these commands from tasks.md, outside any sandbox:\n{listing}\n"
           f"environment: {env_names} (names only). --yes is not a sandbox.", file=sys.stderr)
     try:
-        answer = input("Run them? [y/N] ").strip().lower()
+        print("Run them? [y/N] ", end="", file=sys.stderr, flush=True)
+        answer = input().strip().lower()
     except EOFError:
         answer = ""
     if answer not in ("y", "yes", "s", "si", "sí"):

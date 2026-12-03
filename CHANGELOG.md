@@ -5,6 +5,10 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **Terminal confirmations show their `[y/N]` prompt before waiting for input.** The shell, `verify` and
+  human-decision prompts are written to `stderr` with an explicit flush, so the REPL no longer appears to
+  wait until the person presses Enter and then rejects an empty answer.
+
 ## v0.5.1 — 2026-12-03
 
 - **Codex gets a sandbox profile per step instead of being limited to `implement`.** Read-only steps
