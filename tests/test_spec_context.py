@@ -32,8 +32,8 @@ def _write_context(feature: Path, **overrides: object) -> Path:
         "selectedAt": "2026-12-03T20:19:33.353Z",
         "currentStep": "specify",
         "status": "draft",
-        "history": [{"step": "specify", "status": "completed",
-                     "timestamp": "2026-12-03T20:20:00.000Z", "runId": "older"}],
+        "history": [{"step": "specify", "substep": None, "kind": "complete",
+                     "by": "cli", "at": "2026-12-03T20:20:00.000Z", "runId": "older"}],
         "telemetryInstanceId": "telemetry-1",
     }
     data.update(overrides)
@@ -51,6 +51,40 @@ def _read(path: Path) -> dict:
     return json.loads(path.read_text(encoding="utf-8"))
 
 
+def _assert_history_schema(entry: dict) -> None:
+    assert {"step", "substep", "kind", "by", "at"} <= entry.keys()
+    assert entry["step"] in spec_context.SPEC_STEPS
+    assert entry["substep"] is None or isinstance(entry["substep"], str)
+    assert entry["kind"] in {"start", "complete"}
+    assert entry["by"] == "cli"
+    assert datetime.fromisoformat(entry["at"].replace("Z", "+00:00")).tzinfo is not None
+
+
+def _assert_context_schema(data: dict) -> None:
+    assert data["currentStep"] in spec_context.SPEC_STEPS
+    assert data["status"] in spec_context.SPEC_STATUSES
+    for entry in data["history"]:
+        _assert_history_schema(entry)
+
+
+def test_constants_match_the_speckit_companion_schema():
+    assert spec_context.SPEC_STEPS == (
+        "specify", "clarify", "plan", "tasks", "analyze", "implement", "converge",
+    )
+    assert spec_context.SPEC_STATUSES == (
+        "draft", "specifying", "specified", "planning", "planned", "tasking",
+        "ready-to-implement", "implementing", "implemented", "completed", "archived",
+    )
+    assert spec_context.STEP_STATUS == {
+        "specify": {"inFlight": "specifying", "completed": "specified"},
+        "clarify": {"inFlight": "specifying", "completed": "specified"},
+        "plan": {"inFlight": "planning", "completed": "planned"},
+        "tasks": {"inFlight": "tasking", "completed": "ready-to-implement"},
+        "analyze": {"inFlight": "tasking", "completed": "ready-to-implement"},
+        "implement": {"inFlight": "implementing", "completed": "implemented"},
+    }
+
+
 def test_step_preserves_unknown_fields_and_appends_history(tmp_path):
     feature = _feature(tmp_path)
     path = _write_context(feature)
@@ -63,15 +97,19 @@ def test_step_preserves_unknown_fields_and_appends_history(tmp_path):
     for key in ("workflow", "specName", "branch", "selectedAt", "telemetryInstanceId"):
         assert after[key] == before[key]
     assert after["currentStep"] == "plan"
-    assert after["status"] == "in_progress"
+    assert after["status"] == "planned"
     assert after["history"][0] == before["history"][0]
     entry = after["history"][-1]
     assert entry["step"] == "plan"
+    assert entry["substep"] is None
+    assert entry["kind"] == "complete"
+    assert entry["by"] == "cli"
     assert entry["status"] == "completed"
     assert entry["runId"] == "rid"
     assert entry["model"] == "model-x"
     assert entry["harness"] == "claude"
-    assert datetime.fromisoformat(entry["timestamp"].replace("Z", "+00:00")).tzinfo is not None
+    _assert_history_schema(entry)
+    _assert_context_schema(after)
     assert not list(feature.glob(".spec-context.json.*.tmp"))
 
 
@@ -111,9 +149,12 @@ def test_history_accumulates_and_a_failure_is_recorded(tmp_path):
 
     data = _read(path)
     assert [h["step"] for h in data["history"]] == ["specify", "plan", "tasks"]
+    assert data["history"][-1]["kind"] == "start"
     assert data["history"][-1]["status"] == "failed"
     assert data["currentStep"] == "tasks"
-    assert data["status"] == "in_progress"
+    assert data["status"] == "tasking"
+    _assert_history_schema(data["history"][-1])
+    _assert_context_schema(data)
 
 
 def test_specify_is_draft_and_implement_completes_only_with_every_task(tmp_path):
@@ -121,16 +162,39 @@ def test_specify_is_draft_and_implement_completes_only_with_every_task(tmp_path)
     path = _write_context(feature)
 
     assert spec_context.sync_spec_context(tmp_path, "specify", "specify", _result(kind="specify"))
-    assert _read(path)["status"] == "draft"
+    assert _read(path)["status"] == "specified"
 
     assert spec_context.sync_spec_context(tmp_path, "implement-001", "implement",
                                           _result(kind="implement"))
-    assert _read(path)["status"] == "in_progress"
+    assert _read(path)["status"] == "implementing"
 
     (feature / "tasks.md").write_text("- [x] T001 one\n- [x] T002 two\n", encoding="utf-8")
     assert spec_context.sync_spec_context(tmp_path, "implement-001-r2", "implement",
                                           _result(kind="implement"))
-    assert _read(path)["status"] == "completed"
+    assert _read(path)["status"] == "implemented"
+    _assert_context_schema(_read(path))
+
+
+@pytest.mark.parametrize(("kind", "status"), [
+    ("specify", "specified"),
+    ("clarify", "specified"),
+    ("plan", "planned"),
+    ("tasks", "ready-to-implement"),
+    ("analyze", "ready-to-implement"),
+    ("converge", "implemented"),
+])
+def test_canonical_steps_use_the_schema_lifecycle_status(tmp_path, kind, status):
+    feature = _feature(tmp_path, "- [x] T001 done\n")
+    path = _write_context(feature)
+
+    assert spec_context.sync_spec_context(tmp_path, kind, kind, _result(kind=kind))
+
+    data = _read(path)
+    assert data["currentStep"] == kind
+    assert data["status"] == status
+    assert data["history"][-1]["step"] == kind
+    assert data["history"][-1]["substep"] is None
+    _assert_context_schema(data)
 
 
 def test_a_later_check_keeps_a_completed_feature_completed(tmp_path):
@@ -139,8 +203,49 @@ def test_a_later_check_keeps_a_completed_feature_completed(tmp_path):
 
     assert spec_context.sync_spec_context(tmp_path, "review", "review", _result(kind="review"))
     data = _read(path)
-    assert data["currentStep"] == "review"
+    assert data["currentStep"] == "implement"
     assert data["status"] == "completed"
+    assert data["history"][-1]["step"] == "implement"
+    assert data["history"][-1]["substep"] == "review"
+    assert data["history"][-1]["kind"] == "complete"
+    _assert_history_schema(data["history"][-1])
+    _assert_context_schema(data)
+
+
+@pytest.mark.parametrize("kind", ["checklist", "review", "revise", "drift"])
+def test_extra_actions_keep_the_valid_spec_kit_step(tmp_path, kind):
+    feature = _feature(tmp_path)
+    path = _write_context(feature, currentStep="plan", status="planned")
+
+    assert spec_context.sync_spec_context(tmp_path, kind, kind, _result(kind=kind))
+
+    data = _read(path)
+    assert data["currentStep"] == "plan"
+    assert data["status"] == "planned"
+    assert data["history"][-1]["step"] == "plan"
+    assert data["history"][-1]["substep"] == kind
+    _assert_history_schema(data["history"][-1])
+    _assert_context_schema(data)
+
+
+def test_invalid_previous_context_is_normalized_from_history(tmp_path):
+    feature = _feature(tmp_path)
+    path = _write_context(
+        feature,
+        currentStep="review",
+        status="in_progress",
+        history=[{"step": "plan", "substep": None, "kind": "complete",
+                  "by": "cli", "at": "2026-12-03T20:21:00.000Z"}],
+    )
+
+    assert spec_context.sync_spec_context(tmp_path, "drift", "drift", _result(kind="drift"))
+
+    data = _read(path)
+    assert data["currentStep"] == "plan"
+    assert data["status"] == "planned"
+    assert data["history"][-1]["step"] == "plan"
+    assert data["history"][-1]["substep"] == "drift"
+    _assert_context_schema(data)
 
 
 def test_run_step_ignores_a_corrupt_context(tmp_path):
@@ -172,9 +277,11 @@ def test_run_step_updates_an_existing_context(tmp_path):
     assert res.ok
     data = _read(path)
     assert data["currentStep"] == "analyze"
-    assert data["status"] == "in_progress"
+    assert data["status"] == "ready-to-implement"
     assert data["history"][-1]["step"] == "analyze"
     assert data["history"][-1]["runId"] == "rid"
+    _assert_history_schema(data["history"][-1])
+    _assert_context_schema(data)
 
 
 def test_project_step_does_not_update_a_feature_context(tmp_path):
@@ -201,6 +308,8 @@ def test_implement_chunk_records_completion_when_no_task_is_left(tmp_path):
     assert res.ok
     data = _read(path)
     assert data["currentStep"] == "implement"
-    assert data["status"] == "completed"
+    assert data["status"] == "implemented"
     assert data["history"][-1]["step"] == "implement"
     assert data["history"][-1]["runId"] == "rid"
+    _assert_history_schema(data["history"][-1])
+    _assert_context_schema(data)

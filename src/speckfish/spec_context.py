@@ -20,25 +20,88 @@ if TYPE_CHECKING:
     from .runner import StepResult
 
 CONTEXT_FILE = ".spec-context.json"
-_CHECK_STEPS = {"analyze", "drift", "review"}
+
+# Spec Kit Companion's spec-context schema. Its workflow steps are deliberately narrower than
+# speckfish's: review, revise, drift and checklist are extra actions, not Spec Kit pipeline steps.
+SPEC_STEPS = ("specify", "clarify", "plan", "tasks", "analyze", "implement", "converge")
+SPEC_STATUSES = ("draft", "specifying", "specified", "planning", "planned", "tasking",
+                 "ready-to-implement", "implementing", "implemented", "completed", "archived")
+STEP_STATUS = {
+    "specify": {"inFlight": "specifying", "completed": "specified"},
+    "clarify": {"inFlight": "specifying", "completed": "specified"},
+    "plan": {"inFlight": "planning", "completed": "planned"},
+    "tasks": {"inFlight": "tasking", "completed": "ready-to-implement"},
+    "analyze": {"inFlight": "tasking", "completed": "ready-to-implement"},
+    "implement": {"inFlight": "implementing", "completed": "implemented"},
+}
+_STATUS_STEP = {
+    "specifying": "specify", "specified": "specify",
+    "planning": "plan", "planned": "plan",
+    "tasking": "tasks", "ready-to-implement": "tasks",
+    "implementing": "implement", "implemented": "implement",
+}
+_TERMINAL_STATUSES = {"completed", "archived"}
 
 
 def _timestamp() -> str:
     return datetime.now(timezone.utc).isoformat(timespec="milliseconds").replace("+00:00", "Z")
 
 
-def _status(feature: Path, kind: str, ok: bool, previous: object) -> str:
-    """The feature status after one step, keeping a finished feature finished after a later check."""
-    if not ok:
-        return "draft" if kind == "specify" else "in_progress"
-    if kind == "specify":
+def _entry_step(entry: object) -> str | None:
+    """The valid Spec Kit step in one history entry, if it has one."""
+    if not isinstance(entry, dict):
+        return None
+    step = entry.get("step")
+    return step if step in SPEC_STEPS else None
+
+
+def _current_step(kind: str, previous: object, history: list[object]) -> str:
+    """The valid current step: the schema step itself, or the prior step for an extra action."""
+    if kind in SPEC_STEPS:
+        return kind
+    if previous in SPEC_STEPS:
+        return str(previous)
+    for entry in reversed(history):
+        step = _entry_step(entry)
+        if step is not None:
+            return step
+    return "specify"
+
+
+def _completed(history: list[object], step: str) -> bool:
+    """Whether a step-level completion exists in the (possibly legacy) history."""
+    return any(_entry_step(entry) == step and isinstance(entry, dict)
+               and entry.get("substep") is None and entry.get("kind") == "complete"
+               for entry in history)
+
+
+def _status(feature: Path, current_step: str, kind: str, ok: bool, previous: object,
+            history: list[object]) -> str:
+    """The schema-valid lifecycle status after a step.
+
+    Spec Kit records implement as ``implemented`` only when all tasks are ticked. Extra speckfish
+    checks keep the lifecycle status they found, unless that status is missing or belongs to another
+    step, in which case it is derived from the canonical step and its existing history.
+    """
+    lifecycle = "implement" if current_step == "converge" else current_step
+    states = STEP_STATUS[lifecycle]
+    if kind in SPEC_STEPS:
+        if not ok:
+            return states["inFlight"]
+        if lifecycle == "implement":
+            done, total = count_tasks(feature / "tasks.md")
+            return "implemented" if total > 0 and done >= total else "implementing"
+        return states["completed"]
+
+    if isinstance(previous, str) and previous in _TERMINAL_STATUSES:
+        return str(previous)
+    if previous in SPEC_STATUSES and _STATUS_STEP.get(str(previous)) == lifecycle:
+        return str(previous)
+    if _completed(history, current_step):
+        return states["completed"]
+    if current_step == "specify" and not history:
         return "draft"
-    if kind == "implement":
-        done, total = count_tasks(feature / "tasks.md")
-        return "completed" if total > 0 and done >= total else "in_progress"
-    if kind in _CHECK_STEPS and previous == "completed":
-        return "completed"
-    return "in_progress"
+    return states["inFlight"]
 
 
 def sync_spec_context(cwd: Path, step: str, kind: str, res: StepResult,
@@ -68,13 +131,19 @@ def sync_spec_context(cwd: Path, step: str, kind: str, res: StepResult,
         if not isinstance(data, dict):
             return False
 
-        history = data.get("history")
-        if not isinstance(history, list):
-            history = []
+        history: list[object] = []
+        raw_history = data.get("history")
+        if isinstance(raw_history, list):
+            history.extend(raw_history)
+        current_step = _current_step(kind, data.get("currentStep"), history)
+        at = _timestamp()
         entry = {
-            "step": kind or step,
+            "step": current_step,
+            "substep": None if kind in SPEC_STEPS else kind,
+            "kind": "complete" if res.ok else "start",
+            "by": "cli",
+            "at": at,
             "status": "completed" if res.ok else "failed",
-            "timestamp": _timestamp(),
             "runId": res.run_id or run_id or "",
         }
         model = getattr(res, "model", None)
@@ -85,8 +154,8 @@ def sync_spec_context(cwd: Path, step: str, kind: str, res: StepResult,
             entry["harness"] = harness_name
         history.append(entry)
 
-        data["currentStep"] = kind or step
-        data["status"] = _status(feature, kind, res.ok, data.get("status"))
+        data["currentStep"] = current_step
+        data["status"] = _status(feature, current_step, kind, res.ok, data.get("status"), history)
         data["history"] = history
         with contextlib.suppress(Exception):
             write_json_atomic(path, data)
