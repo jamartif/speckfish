@@ -5,6 +5,8 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+## v0.5.3 — 2026-12-03
+
 - **A multi-feature `go` leaves the next `implement` on the first pending feature.** After designing
   several features without `--implement`, speckfish points `.specify/feature.json` at the first feature
   with pending tasks instead of leaving it on the last one processed.
