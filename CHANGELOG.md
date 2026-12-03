@@ -5,6 +5,10 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **A multi-feature `go` leaves the next `implement` on the first pending feature.** After designing
+  several features without `--implement`, speckfish points `.specify/feature.json` at the first feature
+  with pending tasks instead of leaving it on the last one processed.
+
 ## v0.5.2 — 2026-12-03
 
 - **Large agent JSON is parsed from the full message, not the display tail.** Codex no longer loses the

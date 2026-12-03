@@ -1212,6 +1212,10 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
                 break
         if dry_run:
             break
+    if completed and not dry_run:
+        pending = [f for f, _result, st in completed if st["tasks_pending"] > 0]
+        if not implement or pending:
+            S.set_active_feature(cfg, pending[0] if pending else completed[0][0])
     blocking = {f.name: [e.id for e in D.open_entries(f, D.BLOCKING)] for f in S.features_with_spec(cfg)}
     out["blocking"] = {n: q for n, q in blocking.items() if q}       # a decision a person owes: go does not exit 0
     out["spent"] = round(meter.spent, 3)
