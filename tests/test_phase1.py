@@ -341,6 +341,22 @@ def test_go_resumes_existing_features_instead_of_specifying_again(tmp_path, monk
     assert "resuming" in out["note"] and out["ok"] is True
 
 
+def test_go_leaves_the_first_pending_feature_active(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    features = [_feature(tmp_path, f"00{i}-{name}", tasks_md="- [ ] T1\n")
+                for i, name in ((1, "a"), (2, "b"), (3, "c"))]
+    S.set_active_feature(cfg, features[-1])
+
+    def advance(cfg_, feature, rid, harness, **kwargs):
+        return {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
+
+    monkeypatch.setattr(flow, "advance", advance)
+    out = flow.do_go(cfg, "", harness=NS(name="fake"), init=False)
+
+    assert out["ok"] is True
+    assert S.active_feature(cfg) == features[0].resolve()
+
+
 def test_go_deducts_specify_before_the_next_step(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path)
     (tmp_path / ".specify").mkdir()
