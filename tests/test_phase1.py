@@ -367,6 +367,47 @@ def test_go_specifies_a_new_idea_when_all_existing_features_are_completed(tmp_pa
     assert list(out["features"]) == ["004-new"]
 
 
+def test_go_feature_advances_only_the_selected_feature(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    features = [_feature(tmp_path, name, plan_md="# p", tasks_md="- [ ] T1\n")
+                for name in ("001-a", "002-b", "003-c")]
+    advanced: list[str] = []
+
+    def advance(cfg_, feature, rid, harness, **kwargs):
+        advanced.append(feature.name)
+        return {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
+
+    monkeypatch.setattr(flow, "advance", advance)
+    out = flow.do_go(cfg, "", feature="002-b", harness=NS(name="fake"), init=False)
+
+    assert out["ok"] is True
+    assert advanced == ["002-b"]
+    assert list(out["features"]) == ["002-b"]
+    assert S.active_feature(cfg) == features[1].resolve()
+
+
+def test_go_feature_rejects_unknown_feature_without_starting_a_run(tmp_path):
+    cfg = _cfg(tmp_path)
+    _feature(tmp_path)
+
+    out = flow.do_go(cfg, "", feature="999", harness=NS(name="fake"), init=False)
+
+    assert out["ok"] is False and out["run_id"] is None
+    assert "feature not found" in out["error"]
+    assert not cfg.runs_dir.exists()
+
+
+def test_go_feature_conflicts_with_a_new_idea(project, monkeypatch, capsys):
+    _feature(project)
+    monkeypatch.setattr(C, "get_harness", lambda cfg, name=None: NS(name="fake"))
+
+    code = C.main(["--root", str(project), "go", "a new idea", "--feature", "001", "--no-init"])
+
+    assert code == C.EXIT_ENV
+    assert "cannot be combined with a new idea" in capsys.readouterr().out
+    assert not (project / ".speckfish" / "runs").exists()
+
+
 def test_go_leaves_the_first_pending_feature_active(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path)
     features = [_feature(tmp_path, f"00{i}-{name}", tasks_md="- [ ] T1\n")

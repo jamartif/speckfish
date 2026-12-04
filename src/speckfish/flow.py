@@ -1184,20 +1184,33 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
           drift: bool = True, max_rounds: int = 2, majors: bool = False,
           budget: float | None = None, fallback: str | None = None, harness=None,
           stream: bool = True, dry_run: bool = False, init: bool = True,
-          jobs: int = 1, review_spec: bool = False) -> dict:
+          jobs: int = 1, review_spec: bool = False, feature: str | None = None) -> dict:
     """idea -> specs -> plans -> tasks -> reviewed design (-> code -> drift), resumable."""
     h = harness or S.get_harness(cfg)
+    out: dict = {"run_id": None, "harness": h.name, "features": {}, "steps": {}, "ok": True,
+                 "stopped_at": None, "blockers": 0}
+    if feature and idea.strip():
+        out.update(ok=False, stopped_at="feature",
+                   error="--feature points to an existing feature and cannot be combined with a new idea")
+        return out
+    selected_feature = None
+    if feature:
+        try:
+            selected_feature = S.find_feature(cfg, feature)
+        except SystemExit as exc:
+            out.update(ok=False, stopped_at="feature",
+                       error=str(exc) or f"feature not found: {feature}")
+            return out
     if implement:
         require_step_consent(cfg, h, "implement")
     rid = S.ensure_run(cfg, None)
     meter = Budget(budget)
     sticky: dict = {}
-    out: dict = {"run_id": rid, "harness": h.name, "features": {}, "steps": {}, "ok": True,
-                 "stopped_at": None, "blockers": 0}
+    out["run_id"] = rid
     if init and not (cfg.root / ".specify").exists() and not dry_run:
         out["init"] = S.do_init(cfg, None)
-    features = S.features_with_spec(cfg)
-    start_new = not features or (bool(idea.strip()) and _all_features_completed(cfg))
+    features = [selected_feature] if selected_feature is not None else S.features_with_spec(cfg)
+    start_new = selected_feature is None and (not features or (bool(idea.strip()) and _all_features_completed(cfg)))
     if start_new:
         if not idea.strip():
             out.update(ok=False, stopped_at="specify",
@@ -1312,7 +1325,7 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
         pending = [f for f, _result, st in completed if st["tasks_pending"] > 0]
         if not implement or pending:
             S.set_active_feature(cfg, pending[0] if pending else completed[0][0])
-    blocking = {f.name: [e.id for e in D.open_entries(f, D.BLOCKING)] for f in S.features_with_spec(cfg)}
+    blocking = {f.name: [e.id for e in D.open_entries(f, D.BLOCKING)] for f in features}
     out["blocking"] = {n: q for n, q in blocking.items() if q}       # a decision a person owes: go does not exit 0
     out["spent"] = round(meter.spent, 3)
     out["spent_unit"] = meter.unit

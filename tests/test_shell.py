@@ -125,6 +125,13 @@ def test_go_with_implement_is_confirmed_too(tmp_path):
     assert c.argvs() == []
 
 
+def test_go_feature_passes_through_without_an_idea(tmp_path):
+    _features(tmp_path, "001-a", "002-b")
+    c = Console(tmp_path, ["/go --feature 002", "/exit"])
+    c.shell.run()
+    assert c.argvs() == [["go", "--feature", "002"]]
+
+
 def test_free_text_is_offered_as_go_and_not_run_without_consent(tmp_path):
     c = Console(tmp_path, ["a task cli", "n", "another idea", "s", "/exit"])
     c.shell.run()

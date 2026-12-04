@@ -617,6 +617,8 @@ def build_parser() -> argparse.ArgumentParser:
     sp = sub.add_parser("go", help="idea -> specs -> plans -> tasks -> reviewed design (-> code), resumable")
     sp.add_argument("description", nargs="?", default="",
                     help="idea, or @path/to/brief.md (omit to resume the features that exist)")
+    sp.add_argument("--feature", default=None,
+                    help="existing feature to advance: number (002), directory name or path")
     sp.add_argument("--stack", default="", help="stack and constraints for the plans")
     sp.add_argument("--split", dest="split", action="store_true", default=None,
                     help="cut the brief into independent features (automatic for a long brief)")
@@ -1575,6 +1577,11 @@ def _refuse_unconfirmed_implement(run: Run) -> int | None:
 def cmd_go(run: Run) -> int:
     from . import flow
     args = run.args
+    if args.feature and args.description.strip():
+        msg = ("--feature points to an existing feature and cannot be combined with a new idea; "
+               "omit the description or run without --feature")
+        run.emit({"error": msg}, f"refusing: {msg}")
+        return EXIT_ENV
     refused = _refuse_unconfirmed_implement(run)
     if refused is not None:
         return refused
@@ -1585,7 +1592,7 @@ def cmd_go(run: Run) -> int:
         return EXIT_ENV
     out = flow.do_go(run.cfg, args.description, stack=args.stack, split=args.split,
                      max_features=args.max_features, budget=args.budget,
-                     jobs=args.jobs,
+                     jobs=args.jobs, feature=args.feature,
                      review_spec=bool(args.review_spec or args.stage == "feature_spec"),
                      fallback=getattr(args, "fallback", None), harness=run.harness(),
                      stream=run.stream, dry_run=args.dry_run, init=not args.no_init,
@@ -1835,6 +1842,18 @@ def main(argv: list[str] | None = None) -> int:
     if args.fallback == "copilot" and fallback_kind not in ("review", "drift", "split"):
         print("warning: fallback copilot runs with all tools and all paths (--allow-all-tools "
               "--allow-all-paths); use it only if you accept that.", file=sys.stderr)
+    if args.cmd == "go" and getattr(args, "feature", None):
+        if args.description.strip():
+            msg = ("--feature points to an existing feature and cannot be combined with a new idea; "
+                   "omit the description or run without --feature")
+            emit({"error": msg}, args.json, f"ERROR: {msg}")
+            return EXIT_ENV
+        try:
+            S.find_feature(cfg, args.feature)
+        except SystemExit as exc:
+            msg = str(exc) or f"feature not found: {args.feature}"
+            emit({"error": msg}, args.json, f"ERROR: {msg}")
+            return EXIT_ENV
     if args.cmd in ("go", "next") and not (getattr(args, "explain", False) or args.dry_run):
         from . import execution_policy as EP
         try:
