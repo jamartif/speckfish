@@ -218,6 +218,8 @@ def next_step(cfg: Config, feature: Path, implement: bool = False, analyze: bool
     if majors and st["majors"]:
         return "revise", f"the review left {st['majors']} major finding(s)"
     if not implement:
+        if st["tasks_total"] > 0 and st["tasks_done"] == st["tasks_total"]:
+            return None, "implemented (all tasks done)"
         return None, "design reviewed with no blockers; add --implement --yes to write the code"
     pending = st["tasks_pending"] if "tasks_pending" in st else st["tasks_total"] - st["tasks_done"]
     if st["tasks_total"] and pending > 0:
@@ -1147,6 +1149,18 @@ def _split_wanted(material: str, cfg: Config, force: bool) -> bool:
     return size > 6000
 
 
+def _all_features_completed(cfg: Config) -> bool:
+    """Whether every Spec Kit feature has tasks and all of them are ticked."""
+    features = S.features_with_spec(cfg)
+    if not features:
+        return False
+    for feature in features:
+        done, total = count_tasks(feature / "tasks.md")
+        if total == 0 or done != total:
+            return False
+    return True
+
+
 def _split_with_fallback(cfg: Config, fallback: str | None, harness, call,
                          sticky: dict) -> tuple[dict, str | None]:
     """Like `run_with_fallback`, for the dict result of `specify --split`."""
@@ -1182,11 +1196,14 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
                  "stopped_at": None, "blockers": 0}
     if init and not (cfg.root / ".specify").exists() and not dry_run:
         out["init"] = S.do_init(cfg, None)
-    if not S.features_with_spec(cfg):
+    features = S.features_with_spec(cfg)
+    start_new = not features or (bool(idea.strip()) and _all_features_completed(cfg))
+    if start_new:
         if not idea.strip():
             out.update(ok=False, stopped_at="specify",
                        error="no feature yet: pass an idea or @brief.md")
             return out
+        previous_features = {feature.resolve() for feature in features}
         if _split_wanted(idea, cfg, bool(split)) and split is not False:
             split_budget = meter.remaining_for(getattr(h, "budget_unit", None))
             sp, switched = _split_with_fallback(
@@ -1219,6 +1236,12 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
             return out
         if dry_run:
             return out
+        features = [feature for feature in S.features_with_spec(cfg)
+                    if feature.resolve() not in previous_features]
+        if not features:
+            out.update(ok=False, stopped_at="specify",
+                       error="specify finished without creating a new feature")
+            return out
     elif idea.strip():
         out["note"] = "features already exist: resuming them (the idea was not specified again)"
 
@@ -1226,7 +1249,7 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
         h = sticky["alt"]                    # keep using the fallback for every remaining feature
 
     if review_spec and not dry_run:
-        for f in S.features_with_spec(cfg):
+        for f in features:
             if (f / "plan.md").exists():
                 continue                         # the spec review is only for a feature about to be planned
             spec = f / "spec.md"
@@ -1261,7 +1284,6 @@ def do_go(cfg: Config, idea: str, *, stack: str = "", split: bool | None = None,
                                               "tasks_manual", "blockers", "review_current")}
         return result, st
 
-    features = S.features_with_spec(cfg)
     jobs = max(1, int(jobs))
     if jobs > 1 and (implement or getattr(cfg, "review_chunks", False)):
         jobs = 1                    # capture()/git_snapshot are repo-wide: code-writing steps stay serial
