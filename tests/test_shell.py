@@ -132,6 +132,18 @@ def test_go_feature_passes_through_without_an_idea(tmp_path):
     assert c.argvs() == [["go", "--feature", "002"]]
 
 
+def test_use_passes_the_feature_and_the_empty_form_through(tmp_path):
+    _features(tmp_path, "001-a", "002-b")
+    c = Console(tmp_path, ["/use 002", "/use", "/exit"])
+    c.shell.run()
+    assert c.argvs() == [["use", "002"], ["use"]]
+
+
+def test_complete_features_matches_names(tmp_path):
+    _features(tmp_path, "001-alpha", "002-beta", "010-other")
+    assert SH.complete_features(tmp_path, "00") == ["001-alpha", "002-beta"]
+
+
 def test_free_text_is_offered_as_go_and_not_run_without_consent(tmp_path):
     c = Console(tmp_path, ["a task cli", "n", "another idea", "s", "/exit"])
     c.shell.run()
@@ -303,13 +315,13 @@ def test_yes_goes_before_the_free_text(tmp_path):
 
 def test_the_catalog_and_help_come_from_the_parser_and_include_every_visible_command():
     names = [n for n, _ in SH.command_catalog()]
-    for must in ("constitution", "specify", "go", "plan", "review", "implement", "status", "feature",
+    for must in ("constitution", "specify", "go", "plan", "review", "implement", "status", "feature", "use",
                  "harness", "exit"):
         assert must in names
     assert not {"shell", "editors", "pipeline"} & set(names)
     assert names.index("constitution") < names.index("specify") < names.index("plan")
     help_ = SH.help_text()
-    assert "/constitution" in help_ and "/feature" in help_
+    assert "/constitution" in help_ and "/feature" in help_ and "/use" in help_
 
 
 def test_a_new_subcommand_appears_in_the_menu_without_touching_the_console(monkeypatch):

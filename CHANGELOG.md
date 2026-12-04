@@ -15,6 +15,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 - **`go --feature` limits the chain to one existing feature.** The same number, name or path accepted by
   `next --feature` selects the only feature `go` plans, reviews or implements. It cannot be combined with a
   new idea, and an unknown feature fails before a run is created.
+- **`use` switches the active feature without leaving the terminal.** `speckfish use 002` updates
+  `.specify/feature.json`; the bare command prints a numbered list, marks the active feature and offers a
+  picker only on an interactive TTY. JSON output and piped runs list the features without blocking.
 
 ## v0.5.3 — 2026-12-03
 

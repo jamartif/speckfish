@@ -16,7 +16,7 @@ import contextlib
 import importlib.util
 from pathlib import Path
 
-from .shell import complete_commands, complete_paths
+from .shell import complete_commands, complete_features, complete_paths
 
 
 def available() -> bool:
@@ -48,6 +48,10 @@ class PtkUI:
                 if word.startswith("@"):
                     for path in complete_paths(outer.root, word[1:]):
                         yield Completion(f"@{path}", start_position=-len(word))
+                    return
+                if text.startswith("/use "):
+                    for name in complete_features(outer.root, word):
+                        yield Completion(name, start_position=-len(word), display_meta="feature")
 
         history_obj = InMemoryHistory()
         if history:

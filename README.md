@@ -513,6 +513,7 @@ Global flags accepted by every command (before or after the subcommand):
 | `trust` | `--path` · `--show` | trust the EGM checkout this project uses (it runs with the agent's permissions) |
 | `shell` | — | the interactive console (what `speckfish` alone opens in a terminal) |
 | `features` | — | every feature under `specs/`, its artifacts and which one is active |
+| `use [feature]` | number, name or path | show the numbered feature list and, in a terminal, choose one; `use 002` switches the active feature directly |
 | `config [key=value]` | e.g. `config timeout.revise=3600`; see [Settings](#settings-and-environment-variables) | show or store project defaults |
 | `runs` / `show` | `runs --clean --keep N` | list runs / detail one run |
 | `editors` | `--targets` · `--command` · `--prefix` · `--codex-home` · `--no-force` | VS Code tasks, Copilot prompts, Claude commands, Codex prompts |
