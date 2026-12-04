@@ -35,39 +35,39 @@
   <rect x="0" y="0" width="1240" height="740" fill="#ffffff"/>
   <rect x="0.75" y="0.75" width="1238.5" height="738.5" fill="none" stroke="#e2e8f0" rx="18"/>
 
-  <text class="t h1" x="40" y="48">🐟 speckfish — el orden de los pasos</text>
-  <text class="t sm" x="40" y="70">Sigue los números. Cada paso es un subproceso distinto: el agente no arrastra contexto del anterior.</text>
+  <text class="t h1" x="40" y="48">🐟 speckfish — the order of the steps</text>
+  <text class="t sm" x="40" y="70">Follow the numbers. Each step is a separate subprocess: the agent carries no context from the previous one.</text>
 
   <!-- optional discovery -->
-  <text class="t xs" x="40" y="102">OPCIONAL — solo si el input es una idea, no un documento</text>
+  <text class="t xs" x="40" y="102">OPTIONAL — only when the input is an idea, not a document</text>
   <rect class="box-amber" x="40" y="112" width="170" height="50" rx="9"/>
   <text class="t lbl" x="52" y="132">brainstorm</text>
-  <text class="t xs" x="52" y="148">concepts_brief.md · hipótesis</text>
+  <text class="t xs" x="52" y="148">concepts_brief.md · hypotheses</text>
 
   <rect class="box-amber" x="232" y="112" width="170" height="50" rx="9"/>
   <text class="t lbl" x="244" y="132">draft</text>
-  <text class="t xs" x="244" y="148">design_draft.md · hipótesis</text>
+  <text class="t xs" x="244" y="148">design_draft.md · hypotheses</text>
 
   <path class="edgeo" d="M210 137 H232" marker-end="url(#arwo)"/>
   <path class="edgeo" d="M402 162 V182 H475 V218" marker-end="url(#arwo)"/>
-  <text class="t xs" x="414" y="178">de ahí sale el brief que entra en ③</text>
+  <text class="t xs" x="414" y="178">this produces the brief that enters ③</text>
 
   <!-- row 1: five boxes -->
-  <text class="t xs" x="40" y="212">① SETUP Y ESPECIFICACIÓN</text>
+  <text class="t xs" x="40" y="212">① SETUP AND SPECIFICATION</text>
 
   <rect class="box" x="40" y="222" width="170" height="74" rx="10"/>
   <circle class="dot-blue" cx="56" cy="240" r="8"/>
   <text class="num" x="53" y="244">1</text>
   <text class="m lbl" x="70" y="244">init</text>
   <text class="t sm" x="52" y="264">git · .specify/ · skills</text>
-  <text class="t xs" x="52" y="280">EGM en vendor/</text>
+  <text class="t xs" x="52" y="280">EGM in vendor/</text>
 
   <rect class="box" x="230" y="222" width="170" height="74" rx="10"/>
   <circle class="dot-blue" cx="246" cy="240" r="8"/>
   <text class="num" x="243" y="244">2</text>
   <text class="m lbl" x="260" y="244">constitution</text>
   <text class="t sm" x="242" y="264">.specify/memory/</text>
-  <text class="t xs" x="242" y="280">acepta @plantilla.md</text>
+  <text class="t xs" x="242" y="280">accepts @template.md</text>
 
   <rect class="box-blue" x="420" y="222" width="170" height="74" rx="10"/>
   <circle class="dot-blue" cx="436" cy="240" r="8"/>
@@ -80,8 +80,8 @@
   <circle class="dot-amber" cx="626" cy="240" r="8"/>
   <text class="num" x="621" y="244">4</text>
   <text class="m lbl" x="640" y="244">clarify</text>
-  <text class="t sm" x="622" y="264">questions.md + supuestos</text>
-  <text class="t xs" x="622" y="280">NO toca spec.md</text>
+  <text class="t sm" x="622" y="264">questions.md + assumptions</text>
+  <text class="t xs" x="622" y="280">does NOT touch spec.md</text>
 
   <rect class="box-blue" x="800" y="222" width="170" height="74" rx="10"/>
   <circle class="dot-blue" cx="816" cy="240" r="8"/>
@@ -104,28 +104,28 @@
   <text class="num" x="77" y="384">6</text>
   <text class="m lbl" x="94" y="384">tasks</text>
   <text class="t sm" x="76" y="404">tasks.md</text>
-  <text class="t xs" x="76" y="420">--all-features si son varias</text>
+  <text class="t xs" x="76" y="420">--all-features for several</text>
 
   <rect class="box-blue" x="302" y="362" width="200" height="74" rx="10"/>
   <circle class="dot-blue" cx="318" cy="380" r="8"/>
   <text class="num" x="315" y="384">7</text>
   <text class="m lbl" x="332" y="384">analyze</text>
   <text class="t sm" x="314" y="404">spec ↔ plan ↔ tasks</text>
-  <text class="t xs" x="314" y="420">también checklist · converge</text>
+  <text class="t xs" x="314" y="420">also checklist · converge</text>
 
   <rect class="box-green" x="540" y="362" width="210" height="74" rx="10"/>
   <circle class="dot-green" cx="556" cy="380" r="8"/>
   <text class="num" x="553" y="384">8</text>
   <text class="m lbl" x="570" y="384">review</text>
   <text class="t sm" x="552" y="404">consolidated_review_report.md</text>
-  <text class="t xs" x="552" y="420">sobre plan.md (o tasks.md)</text>
+  <text class="t xs" x="552" y="420">on plan.md (or tasks.md)</text>
 
   <rect class="box" x="788" y="362" width="180" height="74" rx="10"/>
   <circle class="dot-gray" cx="804" cy="380" r="8"/>
   <text class="num" x="801" y="384">9</text>
   <text class="m lbl" x="818" y="384">implement</text>
-  <text class="t sm" x="800" y="404">código + tests</text>
-  <text class="t xs" x="800" y="420">una feature, con --yes</text>
+  <text class="t sm" x="800" y="404">code + tests</text>
+  <text class="t xs" x="800" y="420">one feature, with --yes</text>
 
   <path class="edge" d="M264 399 H302" marker-end="url(#arw)"/>
   <path class="edge" d="M502 399 H540" marker-end="url(#arw)"/>
@@ -139,26 +139,26 @@
   <text class="num" x="77" y="524">10</text>
   <text class="m lbl" x="94" y="524">drift</text>
   <text class="t sm" x="76" y="544">DRIFT_REPORT.md</text>
-  <text class="t xs" x="76" y="560">necesita código real</text>
+  <text class="t xs" x="76" y="560">needs real code</text>
 
   <rect class="box-gray" x="302" y="502" width="200" height="70" rx="10"/>
   <circle class="dot-gray" cx="318" cy="520" r="8"/>
   <text class="num" x="315" y="524">11</text>
   <text class="m lbl" x="332" y="524">report</text>
-  <text class="t sm" x="314" y="544">el informe, en la terminal</text>
+  <text class="t sm" x="314" y="544">the report, in the terminal</text>
   <text class="t xs" x="314" y="560">--full · --lines N</text>
 
   <path class="edge" d="M264 537 H302" marker-end="url(#arw)"/>
 
-  <text class="t xs" x="540" y="524">4 clarify es opcional y va ANTES del plan: las ambigüedades se ven mejor antes de</text>
-  <text class="t xs" x="540" y="540">que las decisiones técnicas las tapen. En headless no pregunta: deja questions.md</text>
-  <text class="t xs" x="540" y="556">con cada pregunta y el supuesto que asumió, y no modifica spec.md.</text>
+  <text class="t xs" x="540" y="524">4 clarify is optional and runs BEFORE the plan: ambiguities are easier to see before</text>
+  <text class="t xs" x="540" y="540">technical decisions hide them. Headless it does not ask: it leaves questions.md</text>
+  <text class="t xs" x="540" y="556">with every question and the assumption it made, and does not modify spec.md.</text>
 
   <!-- notes panel -->
   <rect class="panel" x="40" y="608" width="1160" height="110" rx="12"/>
-  <text class="t lbl" x="60" y="632">Por qué este orden</text>
-  <text class="t xs" x="60" y="652">3 specify → 4 clarify → 5 plan: clarificar antes del plan evita que el diseño consolide una ambigüedad. 6 tasks antes de 8 review: así el revisor puede juzgar cobertura («el plan promete X y ninguna tarea construye X»).</text>
-  <text class="t xs" x="60" y="670">10 drift va después de 9 implement: compara lo que prometen los documentos con el código que existe. Antes de implementar su respuesta honesta es «no hay nada», un run barato e inútil.</text>
-  <text class="t xs" x="60" y="688">Si 8 encuentra blockers, se arregla el plan y se repite 8; el resto no avanza (--gate en pipeline). Los pasos 4, 7 y 11 son opcionales.</text>
-  <text class="t xs" x="60" y="706">Puedes saltarte cualquiera de ellos, pero no cambiar el orden: cada uno consume el artefacto del anterior, no su contexto.</text>
+  <text class="t lbl" x="60" y="632">Why this order</text>
+  <text class="t xs" x="60" y="652">3 specify → 4 clarify → 5 plan: clarifying before the plan keeps the design from locking in an ambiguity. 6 tasks before 8 review: the reviewer can judge coverage (“the plan promises X and no task builds X”).</text>
+  <text class="t xs" x="60" y="670">10 drift comes after 9 implement: it compares what the documents promise with the code that exists. Before implementing, the honest answer is “nothing exists”, a cheap but useless run.</text>
+  <text class="t xs" x="60" y="688">If 8 finds blockers, the plan is fixed and 8 runs again; the rest does not advance (--gate in pipeline). Steps 4, 7 and 11 are optional.</text>
+  <text class="t xs" x="60" y="706">You can skip any of them, but not change the order: each one consumes the previous artifact, not its context.</text>
 </svg>

@@ -64,7 +64,7 @@ Allowed types: `feat`, `fix`, `docs`, `chore`, `refactor`, `test`, `ci`, `build`
 3. If it is a shippable step, add it to `STEPS` in `editors.py` so VS Code and the agents get it too.
 4. Tests in `tests/test_smoke.py` must stay hermetic: no network, no agent CLI (use `--dry-run` and
    monkeypatch `get_harness`).
-5. Update `README.md` and `CHANGELOG.md`.
+5. Update `docs/commands.md` and `CHANGELOG.md`; touch the README when the quick start or the flow changes.
 
 ## Releasing
 
