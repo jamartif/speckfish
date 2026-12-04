@@ -9,6 +9,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
   `implement` history entry when the feature's chunk loop finishes or stops, instead of writing once
   inside the runner and again after every chunk. Multi-chunk runs no longer flood
   `.spec-context.json` with duplicate entries.
+- **A new `go` idea is specified even when earlier features are finished.** If every existing feature has
+  its tasks ticked, `go "<idea>"` creates the next feature instead of resuming the old ones. Features whose
+  tasks are all done now report `implemented (all tasks done)` instead of suggesting `--implement` again.
 
 ## v0.5.3 — 2026-12-03
 

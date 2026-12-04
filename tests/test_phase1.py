@@ -341,6 +341,32 @@ def test_go_resumes_existing_features_instead_of_specifying_again(tmp_path, monk
     assert "resuming" in out["note"] and out["ok"] is True
 
 
+def test_go_specifies_a_new_idea_when_all_existing_features_are_completed(tmp_path, monkeypatch):
+    cfg = _cfg(tmp_path)
+    (tmp_path / ".specify").mkdir()
+    for name in ("001-a", "002-b", "003-c"):
+        _feature(tmp_path, name, plan_md="# p", tasks_md="- [x] T1\n")
+    specified: list[str] = []
+    advanced: list[str] = []
+
+    def specify(cfg_, idea, rid, h, stream, dry, **k):
+        specified.append(idea)
+        _feature(tmp_path, "004-new", plan_md="# p", tasks_md="- [ ] T1\n")
+        return StepResult(step="specify", kind="specify", ok=True, exit_code=0, duration_s=1.0)
+
+    def advance(cfg_, feature, rid, harness, **kwargs):
+        advanced.append(feature.name)
+        return {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
+
+    monkeypatch.setattr(S, "do_specify", specify)
+    monkeypatch.setattr(flow, "advance", advance)
+    out = flow.do_go(cfg, "fix the bug", harness=NS(name="fake"), init=False)
+
+    assert specified == ["fix the bug"]
+    assert advanced == ["004-new"]
+    assert list(out["features"]) == ["004-new"]
+
+
 def test_go_leaves_the_first_pending_feature_active(tmp_path, monkeypatch):
     cfg = _cfg(tmp_path)
     features = [_feature(tmp_path, f"00{i}-{name}", tasks_md="- [ ] T1\n")
@@ -467,3 +493,12 @@ def test_analyze_is_not_asked_once_the_design_was_reviewed(tmp_path):
     _record(cfg, "review-001-a", blockers=0)
     assert flow.next_step(cfg, feat) == (None, "design reviewed with no blockers; "
                                                 "add --implement --yes to write the code")
+
+
+def test_a_completed_feature_reports_all_tasks_done(tmp_path):
+    cfg = _cfg(tmp_path)
+    feat = _feature(tmp_path, plan_md="# p", tasks_md="- [x] T1\n")
+    _record(cfg, "analyze-001-a")
+    _record(cfg, "review-001-a", blockers=0)
+
+    assert flow.next_step(cfg, feat) == (None, "implemented (all tasks done)")
