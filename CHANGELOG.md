@@ -5,6 +5,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **A shorter README with a full reference on demand.** The README now covers the quick start, the flow,
+  brownfield setup and the current Codex profiles in about 300 lines; the complete command, settings and
+  environment reference moved to `docs/commands.md`. The flow diagram is now in English.
 - **One editor-context entry per feature implementation.** Speckfish now records the single
   `implement` history entry when the feature's chunk loop finishes or stops, instead of writing once
   inside the runner and again after every chunk. Multi-chunk runs no longer flood
