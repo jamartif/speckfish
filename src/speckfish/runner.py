@@ -561,7 +561,7 @@ def postprocess(res: StepResult, step: str, artifact_dir: Path, root: Path | Non
 def _syncs_spec_context(step: str, kind: str) -> bool:
     """Internal agent calls are part of one public step; only that step updates Spec Kit's context."""
     if kind not in {"specify", "clarify", "plan", "tasks", "analyze", "checklist", "review",
-                    "revise", "implement", "drift", "converge"}:
+                    "revise", "drift", "converge"}:
         return False
     return not step.startswith(("chunk-review-", "specify-split"))
 

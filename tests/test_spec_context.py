@@ -299,17 +299,105 @@ def test_project_step_does_not_update_a_feature_context(tmp_path):
     assert path.read_bytes() == before
 
 
-def test_implement_chunk_records_completion_when_no_task_is_left(tmp_path):
-    feature = _feature(tmp_path, "- [x] T001 done\n")
-    path = _write_context(feature, status="in_progress", currentStep="plan")
+def test_implement_loop_records_one_entry_for_several_chunks(tmp_path, monkeypatch):
+    feature = _feature(tmp_path, "- [ ] T001 one\n- [ ] T002 two\n- [ ] T003 three\n- [ ] T004 four\n")
+    path = _write_context(feature, status="ready-to-implement", currentStep="tasks")
+
+    def chunk(cfg, feature, rid, harness, *args, **kwargs):
+        chunk = args[0] if args else 1
+        tasks = [line for line in (feature / "tasks.md").read_text(encoding="utf-8").splitlines()
+                 if "- [ ]" in line][:chunk]
+        text = (feature / "tasks.md").read_text(encoding="utf-8")
+        for line in tasks:
+            text = text.replace(line, line.replace("- [ ]", "- [x]"))
+        (feature / "tasks.md").write_text(text, encoding="utf-8")
+        return StepResult(step="implement-fake", kind="implement", ok=True, exit_code=0,
+                          duration_s=1.0, run_id=rid, model="model-x")
+
+    monkeypatch.setattr(flow, "do_implement_chunk", chunk)
+    out = flow.implement_loop(Config(root=tmp_path), feature, "rid", NS(name="claude"), chunk=2)
+
+    assert out["stopped"] is None
+    data = _read(path)
+    implement_entries = [entry for entry in data["history"]
+                         if entry["step"] == "implement" and entry["substep"] is None]
+    assert len(implement_entries) == 1
+    assert data["currentStep"] == "implement"
+    assert data["status"] == "implemented"
+    assert implement_entries[0]["kind"] == "complete"
+    assert implement_entries[0]["runId"] == "rid"
+    assert implement_entries[0]["model"] == "model-x"
+    assert implement_entries[0]["harness"] == "claude"
+    _assert_history_schema(implement_entries[0])
+    _assert_context_schema(data)
+
+
+def test_implement_loop_records_one_failed_entry_when_a_chunk_stops(tmp_path, monkeypatch):
+    feature = _feature(tmp_path, "- [ ] T001 one\n- [ ] T002 two\n")
+    path = _write_context(feature, status="ready-to-implement", currentStep="tasks")
+
+    def chunk(cfg, feature, rid, harness, *args, **kwargs):
+        return StepResult(step="implement-fake", kind="implement", ok=False, exit_code=1,
+                          duration_s=1.0, error="blocked by the test", run_id=rid)
+
+    monkeypatch.setattr(flow, "do_implement_chunk", chunk)
+    out = flow.implement_loop(Config(root=tmp_path), feature, "rid", NS(name="fake"))
+
+    assert out["stopped"] == "implement"
+    data = _read(path)
+    implement_entries = [entry for entry in data["history"]
+                         if entry["step"] == "implement" and entry["substep"] is None]
+    assert len(implement_entries) == 1
+    assert implement_entries[0]["kind"] == "start"
+    assert implement_entries[0]["status"] == "failed"
+    assert data["status"] == "implementing"
+    _assert_context_schema(data)
+
+
+def test_advance_records_one_implement_entry_for_several_chunks(tmp_path, monkeypatch):
+    feature = _feature(tmp_path, "- [ ] T001 one\n- [ ] T002 two\n- [ ] T003 three\n- [ ] T004 four\n")
+    path = _write_context(feature, status="ready-to-implement", currentStep="tasks")
+    steps = iter([("implement", "two tasks"), ("implement", "two tasks"), (None, "done")])
+    monkeypatch.setattr(flow, "next_step", lambda *args, **kwargs: next(steps))
+
+    def run_kind(cfg, kind, feature, rid, harness, **kwargs):
+        tasks = [line for line in (feature / "tasks.md").read_text(encoding="utf-8").splitlines()
+                 if "- [ ]" in line][:2]
+        text = (feature / "tasks.md").read_text(encoding="utf-8")
+        for line in tasks:
+            text = text.replace(line, line.replace("- [ ]", "- [x]"))
+        (feature / "tasks.md").write_text(text, encoding="utf-8")
+        return StepResult(step="implement-fake", kind="implement", ok=True, exit_code=0,
+                          duration_s=1.0, run_id=rid, model="model-x")
+
+    monkeypatch.setattr(flow, "run_kind", run_kind)
+    out = flow.advance(Config(root=tmp_path), feature, "rid", NS(name="claude"),
+                       implement=True, analyze=False, drift=False)
+
+    assert out["stopped"] is None
+    data = _read(path)
+    implement_entries = [entry for entry in data["history"]
+                         if entry["step"] == "implement" and entry["substep"] is None]
+    assert len(implement_entries) == 1
+    assert data["status"] == "implemented"
+    _assert_context_schema(data)
+
+
+def test_do_implement_chunk_defers_context_to_the_feature_loop(tmp_path, monkeypatch):
+    feature = _feature(tmp_path, "- [ ] T001 one\n")
+    path = _write_context(feature, status="ready-to-implement", currentStep="tasks")
+    before = path.read_bytes()
+    monkeypatch.setattr(flow, "_do_implement_chunk", lambda *args, **kwargs: StepResult(
+        step="implement-fake", kind="implement", ok=True, exit_code=0, duration_s=1.0, run_id="rid"))
 
     res = flow.do_implement_chunk(Config(root=tmp_path), feature, "rid", NS(name="fake"))
 
     assert res.ok
-    data = _read(path)
-    assert data["currentStep"] == "implement"
-    assert data["status"] == "implemented"
-    assert data["history"][-1]["step"] == "implement"
-    assert data["history"][-1]["runId"] == "rid"
-    _assert_history_schema(data["history"][-1])
-    _assert_context_schema(data)
+    assert path.read_bytes() == before
+
+
+def test_runner_does_not_sync_implement_chunks():
+    from speckfish import runner
+
+    assert runner._syncs_spec_context("implement", "implement") is False
+    assert runner._syncs_spec_context("plan", "plan") is True

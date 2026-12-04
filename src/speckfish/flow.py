@@ -475,13 +475,36 @@ def do_implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int
                        stream: bool = True, dry_run: bool = False,
                        skip: frozenset[str] = frozenset(),
                        budget: float | None = None) -> StepResult:
-    """Run one implement chunk and record its final status after reconcile, verify and review."""
-    res = _do_implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run, skip, budget)
-    never_ran = res.error_kind == "budget" or (res.error_kind == "verify" and res.duration_s == 0)
-    if not dry_run and not never_ran:
-        with contextlib.suppress(Exception):  # editor metadata must never fail a step that already ran
-            spec_context.sync_spec_context(cfg.root, "implement", "implement", res, harness, run_id=rid)
-    return res
+    """Run one implement chunk, including its reconcile, verify and review.
+
+    The feature-level caller records the single ``implement`` context entry once the chunk loop ends.
+    """
+    return _do_implement_chunk(cfg, feature, rid, harness, chunk, stream, dry_run, skip, budget)
+
+
+def _implement_open(feature: Path) -> bool:
+    """Whether implement has actionable or parked tasks left."""
+    tasks = parse_tasks(feature / "tasks.md")
+    parked = D.parked_ids(feature)
+    pending = next_chunk(tasks, 0, parked)
+    parked_open = any(not task["done"] and task["id"].upper() in parked for task in tasks)
+    return bool(pending or parked_open)
+
+
+def _sync_implement_context(cfg: Config, feature: Path, rid: str, harness, steps: list[dict]) -> None:
+    """Append the one Spec Kit context entry for a completed or stopped feature implementation."""
+    implement_steps = [step for step in steps if step.get("kind") == "implement"]
+    if not implement_steps:
+        return
+    last = implement_steps[-1]
+    model = last.get("model") if isinstance(last.get("model"), str) else None
+    complete = not _implement_open(feature)
+    result = StepResult(step=f"implement-{feature.name}", kind="implement",
+                        ok=complete, exit_code=0 if complete else 1,
+                        duration_s=sum(float(step.get("duration_s") or 0) for step in implement_steps),
+                        run_id=rid, model=model)
+    with contextlib.suppress(Exception):  # editor metadata must never fail a step that already ran
+        spec_context.sync_spec_context(cfg.root, "implement", "implement", result, harness, run_id=rid)
 
 
 def _implement_chunk(cfg: Config, feature: Path, rid: str, harness, chunk: int = CHUNK_DEFAULT,
@@ -730,12 +753,19 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
     out: dict = {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
     stalled, sticky = 0, {}
     blocked: set[str] = set()              # reported by the agent: parked in the decision queue, not sent again
+    last_harness = harness
+
+    def finish() -> dict:
+        if not dry_run:
+            _sync_implement_context(cfg, feature, rid, last_harness, out["steps"])
+        return out
+
     gone = [] if dry_run else toolchain.missing(cfg.root, cfg.require_tools, feature / "plan.md", cfg.skip_tools)
     if gone and next_chunk(parse_tasks(feature / "tasks.md"), 0):
         out.update(stopped="blocked", error_kind="blocked",
                    reason="not installed: " + "; ".join(gone) + ". Install it (or set "
                           "SPECKFISH_SKIP_TOOL_CHECK=1, or `config skip_tools=<tool>` for one it got wrong) and run `implement` again; nothing was started")
-        return out
+        return finish()
     for _ in range(max_chunks or 10_000):
         tasks = parse_tasks(feature / "tasks.md")
         done, total = sum(1 for t in tasks if t["done"]), len(tasks)
@@ -752,14 +782,20 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
                 out["reason"] = (f"all {total} task(s) ticked" if not manual else
                                  f"the agent's part is done; {len(manual)} task(s) marked [MANUAL] are left for "
                                  f"you: {', '.join(manual)}")
-            return out
+            return finish()
         if budget.exhausted:
             out.update(stopped="budget",
                        reason=budget.describe())
-            return out
-        res, switched = run_with_fallback(cfg, fallback, harness, lambda h, skip=frozenset(blocked): do_implement_chunk(
-            cfg, feature, rid, h, chunk, stream, dry_run, skip=skip,
-            **_budget_kwargs(_step_budget(budget, h))), sticky)
+            return finish()
+
+        def run_chunk(h, skip=frozenset(blocked)) -> StepResult:
+            nonlocal last_harness
+            last_harness = h
+            return do_implement_chunk(
+                cfg, feature, rid, h, chunk, stream, dry_run, skip=skip,
+                **_budget_kwargs(_step_budget(budget, h)))
+
+        res, switched = run_with_fallback(cfg, fallback, harness, run_chunk, sticky)
         if switched:
             out["switched"].append(f"implement: {switched}")
         budget.add(res)
@@ -783,17 +819,17 @@ def implement_loop(cfg: Config, feature: Path, rid: str, harness, *, chunk: int 
         if not res.ok:
             out.update(stopped="blocked" if res.error_kind == "blocked" else "implement",
                        reason=res.error or "the chunk failed", error_kind=res.error_kind)
-            return out
+            return finish()
         if dry_run:
-            return out
+            return finish()
         stalled = stalled + 1 if count_tasks(feature / "tasks.md")[0] <= done else 0
         if stalled >= 2:
             out.update(stopped="implement", reason="two chunks in a row ticked nothing")
-            return out
+            return finish()
     done, total = count_tasks(feature / "tasks.md")
     ran = len(out["steps"])
     out["reason"] = f"{total - done} task(s) pending after {ran} chunk(s): run it again to continue"
-    return out
+    return finish()
 
 
 # ---------------- one step of one feature ----------------
@@ -988,6 +1024,18 @@ def advance(cfg: Config, feature: Path, rid: str, harness, *, implement: bool = 
     out: dict = {"name": feature.name, "steps": [], "stopped": None, "reason": "", "switched": []}
     revisions = converges = stalled = design_steps = 0
     sticky = sticky if sticky is not None else {}
+    last_harness = harness
+    implement_steps: list[dict] = []
+    implement_synced = False
+
+    def sync_implementation(force: bool = False) -> None:
+        nonlocal implement_synced
+        if dry_run or implement_synced or not implement_steps:
+            return
+        if force or not _implement_open(feature):
+            _sync_implement_context(cfg, feature, rid, last_harness, implement_steps)
+            implement_synced = True
+
     while True:
         kind, why = next_step(cfg, feature, implement=implement, analyze=analyze, drift=drift,
                               majors=majors)
@@ -1018,23 +1066,36 @@ def advance(cfg: Config, feature: Path, rid: str, harness, *, implement: bool = 
             revisions += 1
         done_before = count_tasks(feature / "tasks.md")[0] if kind == "implement" else 0
         if budget.exhausted:
+            sync_implementation(force=True)
             out["stopped"] = "budget"
             out["reason"] = budget.describe()
             return out
-        res, switched = run_with_fallback(cfg, fallback, harness, lambda h, k=kind, f=send: run_kind(
-            cfg, k, feature, rid, h, stack=stack, stream=stream, dry_run=dry_run, majors=majors,
-            chunk=chunk, findings=f, budget=_step_budget(budget, h)), sticky)
+
+        def run_one(h, k=kind, findings=send) -> StepResult:
+            nonlocal last_harness
+            if k == "implement":
+                last_harness = h
+            return run_kind(
+                cfg, k, feature, rid, h, stack=stack, stream=stream, dry_run=dry_run, majors=majors,
+                chunk=chunk, findings=findings, budget=_step_budget(budget, h))
+
+        res, switched = run_with_fallback(cfg, fallback, harness, run_one, sticky)
         if switched:
             out["switched"].append(f"{kind}: {switched}")
         budget.add(res)
         out["steps"].append({"kind": kind, **res.to_dict()})
+        if kind == "implement":
+            implement_steps.append(out["steps"][-1])
         if not res.ok:
+            if kind == "implement":
+                sync_implementation(force=True)
             out["stopped"] = kind
             out["reason"] = res.error or "the step failed"
             out["error_kind"] = res.error_kind
             return out
         if kind == "implement":
             stalled = stalled + 1 if count_tasks(feature / "tasks.md")[0] <= done_before else 0
+            sync_implementation(force=only_one or stalled >= 2)
             if stalled >= 2:
                 out["stopped"] = "implement"
                 out["reason"] = "two chunks in a row ticked nothing"
