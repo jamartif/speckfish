@@ -52,6 +52,19 @@ def test_use_without_tty_prints_the_feature_list(tmp_path, monkeypatch, capsys):
     assert "1. 001-a" in out and "2. 002-b" in out and "(active)" in out
 
 
+def test_use_with_tty_stdin_but_piped_stdout_prints_the_list(tmp_path, monkeypatch, capsys):
+    _features(tmp_path, "001-a", "002-b")
+    cfg = Config.load(tmp_path)
+    S.set_active_feature(cfg, tmp_path / "specs" / "002-b")
+    monkeypatch.setattr(sys, "stdin", _TTY())
+    monkeypatch.setattr("builtins.input", lambda prompt="": pytest.fail("input must not block"))
+
+    assert C.main(["--root", str(tmp_path), "use"]) == C.EXIT_OK
+
+    out = capsys.readouterr().out
+    assert "1. 001-a" in out and "2. 002-b" in out and "(active)" in out
+
+
 def test_use_json_lists_features_without_prompting(tmp_path, monkeypatch, capsys):
     _features(tmp_path, "001-a", "002-b")
     cfg = Config.load(tmp_path)
@@ -66,11 +79,13 @@ def test_use_json_lists_features_without_prompting(tmp_path, monkeypatch, capsys
     assert [row["name"] for row in data["features"]] == ["001-a", "002-b"]
 
 
-def test_use_with_tty_selects_by_number(tmp_path, monkeypatch, capsys):
+def test_use_with_tty_selects_by_number(tmp_path, monkeypatch):
     _features(tmp_path, "001-a", "002-b")
     cfg = Config.load(tmp_path)
     S.set_active_feature(cfg, tmp_path / "specs" / "001-a")
     monkeypatch.setattr(sys, "stdin", _TTY())
+    stdout = _TTY()
+    monkeypatch.setattr(sys, "stdout", stdout)
     prompts: list[str] = []
 
     def answer(prompt: str = "") -> str:
@@ -82,7 +97,7 @@ def test_use_with_tty_selects_by_number(tmp_path, monkeypatch, capsys):
 
     assert "Feature number or name" in prompts[0]
     assert S.active_feature(Config.load(tmp_path)).name == "002-b"
-    assert "active feature: 002-b" in capsys.readouterr().out
+    assert "active feature: 002-b" in stdout.getvalue()
 
 
 def test_use_with_tty_and_enter_cancels_without_changing(tmp_path, monkeypatch):
@@ -90,6 +105,7 @@ def test_use_with_tty_and_enter_cancels_without_changing(tmp_path, monkeypatch):
     cfg = Config.load(tmp_path)
     S.set_active_feature(cfg, tmp_path / "specs" / "001-a")
     monkeypatch.setattr(sys, "stdin", _TTY())
+    monkeypatch.setattr(sys, "stdout", _TTY())
     monkeypatch.setattr("builtins.input", lambda prompt="": "")
 
     assert C.main(["--root", str(tmp_path), "use"]) == C.EXIT_OK

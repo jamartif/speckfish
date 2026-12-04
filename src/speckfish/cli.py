@@ -1310,7 +1310,8 @@ def cmd_use(run: Run) -> int:
     rows = S.list_features(cfg)
     active = next((row["name"] for row in rows if row["active"]), None)
     human = _features_human(rows)
-    if run.as_json or not (sys.stdin and sys.stdin.isatty()):
+    if run.as_json or not (sys.stdin and sys.stdin.isatty()
+                           and sys.stdout and sys.stdout.isatty()):
         run.emit({"features": rows, "active": active}, human)
         return EXIT_OK
 
