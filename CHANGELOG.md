@@ -5,6 +5,11 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 
 ## Unreleased
 
+- **One editor-context entry per feature implementation.** Speckfish now records the single
+  `implement` history entry when the feature's chunk loop finishes or stops, instead of writing once
+  inside the runner and again after every chunk. Multi-chunk runs no longer flood
+  `.spec-context.json` with duplicate entries.
+
 ## v0.5.3 — 2026-12-03
 
 - **A multi-feature `go` leaves the next `implement` on the first pending feature.** After designing
