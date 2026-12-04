@@ -12,6 +12,9 @@ Every release is published with the wheel, the source distribution and `SHA256SU
 - **A new `go` idea is specified even when earlier features are finished.** If every existing feature has
   its tasks ticked, `go "<idea>"` creates the next feature instead of resuming the old ones. Features whose
   tasks are all done now report `implemented (all tasks done)` instead of suggesting `--implement` again.
+- **`go --feature` limits the chain to one existing feature.** The same number, name or path accepted by
+  `next --feature` selects the only feature `go` plans, reviews or implements. It cannot be combined with a
+  new idea, and an unknown feature fails before a run is created.
 
 ## v0.5.3 — 2026-12-03
 

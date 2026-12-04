@@ -313,6 +313,7 @@ model set in `~/.codex/config.toml`; every picker also has `default` (the CLI's 
 speckfish go "a task CLI in Python" --stack "stdlib only"   # idea -> specs -> plans -> tasks -> analyze -> review/revise
 speckfish go @brief.md --budget 30                           # long briefs are split into features automatically
 speckfish go --implement --yes                               # resume, and also write the code and check drift
+speckfish go --feature 002                                   # advance only that existing feature
 speckfish status                                             # where every feature stands, what is next, what it cost
 speckfish next                                               # run only the one step the current feature needs
 speckfish revise --max-rounds 2                              # review -> fix the blockers -> review again
@@ -325,6 +326,10 @@ for the Majors too) and the review runs again, up to `--max-rounds`. With `--imp
 implements in chunks of `--chunk` tasks (default 5, each ticked in `tasks.md`), checks drift and, if the code diverged, appends the missing work (`converge`) and
 implements once more. `--budget` stops before the next step and passes the remainder to every agent call (for example `--max-budget-usd` to Claude). Exit codes:
 `0` clean · `1` blockers left after the rounds · `2` a step failed · `3` quota, credentials or budget.
+
+`go --feature 002` accepts the same number, directory name or path as `next --feature` and runs the
+chain only for that existing feature, leaving the other projects under `specs/` untouched. It cannot be
+combined with a new description.
 
 When several independent design features remain, `--jobs N` advances up to N of them concurrently. The
 default is one at a time; the shared budget is still accounted for across workers and `go.json` keeps

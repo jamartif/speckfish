@@ -640,7 +640,7 @@ class Shell:
             return True
         if name in TEXT_STEPS:
             options, body = self.split_text(rest)
-            if not body:
+            if not body and not (name == "go" and "--feature" in options):
                 title, may_be_empty = TEXT_STEPS[name]
                 body = self.compose(title, may_be_empty)
                 if body is None:
