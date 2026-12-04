@@ -54,7 +54,7 @@ SESSION_COMMANDS = {
 }
 # the order people use them in; whatever else the CLI has follows alphabetically
 ORDER = ("constitution", "specify", "go", "plan", "tasks", "analyze", "clarify", "checklist", "review",
-         "revise", "implement", "verify", "converge", "drift", "next", "feature", "status")
+         "revise", "implement", "verify", "converge", "drift", "next", "feature", "use", "status")
 HIDDEN = {"shell", "editors", "pipeline"}
 # what the menu says: the parser's own help describes files and skills, which reads like internals
 FRIENDLY = {
@@ -77,6 +77,7 @@ FRIENDLY = {
     "drift": "Does the code still match the design?",
     "status": "Where each feature stands, what is next, what it cost",
     "features": "List the features and the active one",
+    "use": "Switch the active feature (or list them with a picker)",
     "runs": "List past runs",
     "report": "Print the latest review or drift report",
     "show": "Details of a run",
@@ -150,6 +151,16 @@ def complete_paths(root: Path, fragment: str, limit: int = 40) -> list[str]:
         if len(found) >= limit:
             break
     return found
+
+
+def complete_features(root: Path, fragment: str, limit: int = 40) -> list[str]:
+    """Feature directory names for `/use <fragment>` completion."""
+    specs = Path(root).resolve() / "specs"
+    if not specs.is_dir():
+        return []
+    names = [entry.name for entry in sorted(specs.iterdir()) if entry.is_dir()
+             and entry.name.lower().startswith(fragment.lower())]
+    return names[:limit]
 
 
 def is_interactive() -> bool:

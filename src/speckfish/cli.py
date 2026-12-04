@@ -685,6 +685,10 @@ def build_parser() -> argparse.ArgumentParser:
 
     sub.add_parser("features", help="list features under specs/ and which one is active")
 
+    sp = sub.add_parser("use", help="show or switch the active feature")
+    sp.add_argument("feature", nargs="?", default=None,
+                    help="feature to activate: number (002), directory name or path")
+
     sp = sub.add_parser("runs", help="list runs")
     sp.add_argument("--clean", action="store_true", help="delete old runs, keeping --keep newest")
     sp.add_argument("--keep", type=int, default=10, help="how many runs to keep (default: 10)")
@@ -1278,6 +1282,59 @@ def cmd_features(run: Run) -> int:
     return EXIT_OK
 
 
+def _features_human(rows: list[dict]) -> str:
+    lines = []
+    for number, row in enumerate(rows, start=1):
+        mark = "*" if row["active"] else " "
+        arts = "".join("+" if row[key] else "-" for key in ("spec", "plan", "tasks"))
+        active = "  (active)" if row["active"] else ""
+        lines.append(f"{mark} {number}. {row['name']:<34} [{arts}]{active}")
+    return "\n".join(lines) or "(no features: run `speckfish specify`)"
+
+
+def cmd_use(run: Run) -> int:
+    """Show features and optionally make one active; a bare TTY call offers a numbered picker."""
+    args, cfg = run.args, run.cfg
+    if args.feature:
+        try:
+            feature = S.find_feature(cfg, args.feature)
+        except SystemExit as exc:
+            msg = str(exc) or f"feature not found: {args.feature}"
+            run.emit({"error": msg}, f"ERROR: {msg}")
+            return EXIT_ENV
+        S.set_active_feature(cfg, feature)
+        run.emit({"feature": feature.name, "path": norm(feature), "active": feature.name},
+                 f"active feature: {feature.name}")
+        return EXIT_OK
+
+    rows = S.list_features(cfg)
+    active = next((row["name"] for row in rows if row["active"]), None)
+    human = _features_human(rows)
+    if run.as_json or not (sys.stdin and sys.stdin.isatty()):
+        run.emit({"features": rows, "active": active}, human)
+        return EXIT_OK
+
+    print(human)
+    if not rows:
+        return EXIT_OK
+    answer = input("Feature number or name (Enter to cancel): ").strip()
+    if not answer:
+        print("cancelled.")
+        return EXIT_OK
+    try:
+        if answer.isdigit() and 1 <= int(answer) <= len(rows):
+            feature = S.find_feature(cfg, rows[int(answer) - 1]["name"])
+        else:
+            feature = S.find_feature(cfg, answer)
+    except SystemExit as exc:
+        msg = str(exc) or f"feature not found: {answer}"
+        print(f"ERROR: {msg}")
+        return EXIT_ENV
+    S.set_active_feature(cfg, feature)
+    print(f"active feature: {feature.name}")
+    return EXIT_OK
+
+
 def cmd_config(run: Run) -> int:
     from dataclasses import asdict
     args, cfg = run.args, run.cfg
@@ -1747,7 +1804,7 @@ HANDLERS = {
     "shell": cmd_shell, "trust": cmd_trust, "go": cmd_go, "next": cmd_next, "revise": cmd_revise, "status": cmd_status,
     "editors": cmd_editors, "init": cmd_init, "doctor": cmd_doctor, "specify": cmd_specify,
     "plan": cmd_plan, "review": cmd_review, "drift": cmd_drift, "pipeline": cmd_pipeline,
-    "features": cmd_features, "config": cmd_config, "runs": cmd_runs, "report": cmd_report,
+    "features": cmd_features, "use": cmd_use, "config": cmd_config, "runs": cmd_runs, "report": cmd_report,
     "show": cmd_show, "brainstorm": cmd_explore, "draft": cmd_explore,
     **{name: cmd_skill for name in SKILL_SPECS},
     "implement": cmd_implement, "verify": cmd_verify, "risk": cmd_risk, "findings": cmd_findings,
